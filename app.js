@@ -1,0 +1,773 @@
+// Slowfeed © 2026 nullPtrErikaS. All rights reserved. See LICENSE.
+// app.js: screens, the player, skips, the session timer, and the cooldown.
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const VIEWS = ['loading', 'onboard', 'feed', 'end', 'shared', 'settings'];
+const GRACE_MAX_SEC = 15 * 60;        // when time's up, the current video may run this much longer
+const IDLE_RESET_MS = 60 * 60 * 1000; // away this long mid-session = next open starts a fresh session
+const RATE_PROMPT_MIN_SEC = 8 * 60;   // only ask "worth it?" after longer videos
+const EXTEND_SEC = 10 * 60;
+const HOLD_MS = 4000;
+
+let view = 'loading';
+let returnTo = 'feed';
+
+function show(name) { for (const v of VIEWS) $(v).hidden = v !== name; view = name; }
+function fmt(sec) {
+  sec = Math.max(0, Math.ceil(sec));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return m ? `${m}:${String(s).padStart(2, '0')}` : `${s}s`;
+}
+function clock(t) { return new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+
+let toastTimer;
+function toast(msg, ms = 1800) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+
+function loading(text) {
+  $('loading-text').textContent = text || 'Getting your feed ready…';
+  $('loading').querySelector('.spinner').hidden = false;
+  $('btn-retry').hidden = $('btn-problem-settings').hidden = true;
+  show('loading');
+}
+
+function showProblem(e) {
+  let msg = e?.message || 'Something went wrong.';
+  if (isKeyError(e || {})) msg = 'Your YouTube API key isn’t working. Check it in Settings.';
+  else if (e?.reason === 'quota') msg = 'You’ve hit YouTube’s free daily limit. It resets at midnight Pacific time.';
+  loading(msg);
+  $('loading').querySelector('.spinner').hidden = true;
+  $('btn-retry').hidden = $('btn-problem-settings').hidden = false;
+}
+
+/* ---------------- Rules form (used in setup + settings) ---------------- */
+
+function renderRules(el, rules) {
+  el.innerHTML = '';
+  for (const [k, m] of Object.entries(RULE_META)) {
+    const row = document.createElement('div');
+    row.className = 'rule';
+    row.innerHTML = `<label for="${el.id}-${k}">${m.label}${m.hint ? `<small>${m.hint}</small>` : ''}</label>
+      <input id="${el.id}-${k}" data-k="${k}" type="number" inputmode="numeric" min="${m.min}" max="${m.max}" value="${rules[k]}">`;
+    el.appendChild(row);
+  }
+}
+function readRules(el) {
+  const out = {};
+  el.querySelectorAll('input[data-k]').forEach((i) => { out[i.dataset.k] = i.value; });
+  return out;
+}
+function describeRules(obj) {
+  return Object.entries(obj).map(([k, v]) => `${RULE_META[k].label.replace(/ \(.*\)/, '')}: ${v}`).join(', ');
+}
+
+/* ---------------- Boot ---------------- */
+
+function boot() {
+  load();
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+  applyPendingRules();
+  const p = new URLSearchParams(location.search);
+  if (p.has('text') || p.has('url') || p.has('title')) {
+    history.replaceState(null, '', location.pathname);
+    return handleShare(p);
+  }
+  if (!S.setupDone) return showOnboard();
+  startOrResume();
+}
+
+/* ---------------- First-time setup ---------------- */
+
+function showOnboard() {
+  $('ob-key').value = S.demo ? '' : S.apiKey;
+  renderRules($('ob-rules'), S.rules);
+  show('onboard');
+}
+
+$('ob-start').onclick = async () => {
+  const err = $('ob-error');
+  const fail = (msg) => { show('onboard'); err.textContent = msg; err.hidden = false; };
+  err.hidden = true;
+  const key = $('ob-key').value.trim();
+  const lines = $('ob-channels').value.split(/\n|,/).map((s) => s.trim()).filter(Boolean);
+  const topics = $('ob-topics').value.split(',').map((s) => s.trim()).filter(Boolean);
+  if (!key) return fail('Paste your YouTube API key first.');
+  if (!lines.length && !topics.length) return fail('Add at least one channel or topic so there’s something to show you.');
+
+  S.apiKey = key;
+  S.demo = false;
+  for (const [k, v] of Object.entries(readRules($('ob-rules')))) { const c = cleanRule(k, v); if (c !== null) S.rules[k] = c; }
+  S.topics = [...new Set(topics)];
+  const missed = [];
+  try {
+    loading('Finding your channels…');
+    for (const line of lines) {
+      const c = await resolveChannel(line);
+      if (c) addChannel(c.id, c.title, 'followed'); else missed.push(line);
+    }
+    loading('Finding videos for you…');
+    await refreshPool(true);
+  } catch (e) {
+    return fail(isKeyError(e)
+      ? 'That API key didn’t work. Make sure you copied all of it and turned on “YouTube Data API v3”.'
+      : e.message);
+  }
+  if (!poolCounts().main) {
+    return fail(missed.length ? `Couldn’t find: ${missed.join(', ')}. Try their @handle.` : 'Couldn’t find any videos yet. Try more channels or topics.');
+  }
+  S.setupDone = true;
+  save();
+  startOrResume();
+  if (missed.length) toast(`Couldn’t find: ${missed.join(', ')}`, 3500);
+};
+
+$('ob-demo').onclick = async () => {
+  S.demo = true;
+  S.setupDone = true;
+  S.topics = ['animation'];
+  for (const [k, v] of Object.entries(readRules($('ob-rules')))) { const c = cleanRule(k, v); if (c !== null) S.rules[k] = c; }
+  await refreshPool(true);
+  startOrResume();
+  toast('Demo feed. Use “Reset everything” in Settings when you’re ready to set it up for real.', 4000);
+};
+
+/* ---------------- Something shared from the YouTube app ---------------- */
+
+async function handleShare(p) {
+  const text = [p.get('url'), p.get('text'), p.get('title')].filter(Boolean).join(' ');
+  show('shared');
+  const vid = parseVideoId(text);
+  if (vid) {
+    delete S.seen[vid]; // you picked it on purpose, so it plays even if you've seen it before
+    if (!S.queue.includes(vid)) S.queue.push(vid);
+    save();
+    $('shared-title').textContent = 'Saved to your feed';
+    $('shared-sub').textContent = 'It plays next time you open Slowfeed. You can go back to what you were doing.';
+    if (S.apiKey && !S.demo && !S.pool[vid]) {
+      try { const [v] = await fetchDetails([vid], () => 'shared'); if (v) { S.pool[vid] = v; save(); } } catch { /* plays without details */ }
+    }
+    return;
+  }
+  const ch = text.match(/youtube\.com\/(?:@[^\s/?#]+|channel\/UC[\w-]{22})/);
+  if (ch && S.apiKey && !S.demo) {
+    try {
+      const c = await resolveChannel(ch[0]);
+      if (c) {
+        addChannel(c.id, c.title, 'followed');
+        S.lastRefresh = 0;
+        save();
+        $('shared-title').textContent = `Following ${c.title}`;
+        $('shared-sub').textContent = 'Their new videos will show up in your feed.';
+        return;
+      }
+    } catch { /* fall through */ }
+  }
+  $('shared-title').textContent = 'Couldn’t add that';
+  $('shared-sub').textContent = 'Share a YouTube video or channel link to add it.';
+}
+
+$('btn-shared-open').onclick = () => (S.setupDone ? startOrResume() : showOnboard());
+
+/* ---------------- Sessions ---------------- */
+
+function newSession() {
+  return {
+    start: Date.now(), lastActive: Date.now(), activeSec: 0, extraSec: 0, skipsUsed: 0,
+    phase: 'main',  // main -> grace (time's up, finishing this video) -> dessert (shorts) -> done
+    graceStart: 0, dessertLeft: 0, dessertDone: false,
+    watched: 0, watchedSec: 0, knownCount: 0, discoCount: 0,
+    currentId: null, currentPos: 0, currentWatched: 0,
+  };
+}
+
+function sessionLimit(sess) { return S.rules.sessionMin * 60 + (sess.extraSec || 0); }
+function kindFor(sess) { return sess.phase === 'dessert' ? 'short' : 'main'; }
+
+function startOrResume() {
+  const now = Date.now();
+  if (S.cooldownUntil > now) return showEnd();
+  S.cooldownUntil = 0;
+  const sess = S.session;
+  if (!sess || sess.phase === 'done' || now - sess.lastActive > IDLE_RESET_MS) {
+    S.session = newSession();
+    cur = null;
+  }
+  save();
+  showFeed();
+}
+
+function endSession() {
+  S.session.phase = 'done';
+  cur = null;
+  try { player?.stopVideo(); } catch { /* ignore */ }
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  $('rate').hidden = true;
+  S.cooldownUntil = S.rules.cooldownMin > 0 ? Date.now() + S.rules.cooldownMin * 60000 : 0;
+  save();
+  showEnd();
+}
+
+function startDessertOrEnd() {
+  const sess = S.session;
+  sess.currentId = null;
+  const shorts = candidates('short').length;
+  if (!sess.dessertDone && S.rules.shortsCount > 0 && shorts) {
+    sess.phase = 'dessert';
+    sess.dessertDone = true;
+    sess.dessertLeft = Math.min(S.rules.shortsCount, shorts);
+    return playNext();
+  }
+  endSession();
+}
+
+/* ---------------- Player ---------------- */
+
+let player = null, playerReady = null;
+let cur = null, curShort = false, curDisco = false, curWatched = 0, curState = -1;
+let autoplayTimer = null;
+
+function ensurePlayer() {
+  if (playerReady) return playerReady;
+  playerReady = new Promise((resolve, reject) => {
+    window.onYouTubeIframeAPIReady = () => {
+      player = new YT.Player('player', {
+        width: '100%', height: '100%',
+        playerVars: { autoplay: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, rel: 0, playsinline: 1, modestbranding: 1, origin: location.origin },
+        events: { onReady: () => resolve(player), onStateChange: onPlayerState, onError: onPlayerError },
+      });
+    };
+    const s = document.createElement('script');
+    s.src = 'https://www.youtube.com/iframe_api';
+    s.onerror = () => { playerReady = null; s.remove(); reject(new Error('Couldn’t load the YouTube player. Check your connection.')); };
+    document.head.appendChild(s);
+  });
+  return playerReady;
+}
+
+async function showFeed() {
+  const sess = S.session;
+  if (!sess.currentId && !pickNext(kindFor(sess), sess)) {
+    loading('Finding videos for you…');
+    try { await refreshPool(true); } catch (e) { return showProblem(e); }
+  }
+  show('feed');
+  renderTime();
+  try { await ensurePlayer(); } catch (e) { return showProblem(e); }
+  if (cur) { player.playVideo(); armAutoplayCheck(); return; }
+  playNext(true);
+}
+
+function playNext(resume = false) {
+  const sess = S.session;
+  const kind = kindFor(sess);
+  let v, startAt = 0, watched = 0;
+  const resuming = resume && sess.currentId && !S.seen[sess.currentId];
+  if (resuming) {
+    v = S.pool[sess.currentId] || { id: sess.currentId, title: '', channelTitle: '', channelId: '', dur: 0, tags: [], src: 'shared' };
+    startAt = sess.currentPos || 0;
+    watched = sess.currentWatched || 0;
+  } else {
+    v = pickNext(kind, sess);
+  }
+  if (!v) {
+    if (kind === 'short') return endSession();
+    loading('Finding more videos…');
+    refreshPool(true).then(() => {
+      if (pickNext('main', sess)) { show('feed'); playNext(); }
+      else showProblem(new Error('You’ve watched everything in your feed. Add more channels or topics in Settings.'));
+    }).catch(showProblem);
+    return;
+  }
+  startVideo(v, startAt, watched, !resuming);
+  if (!S.demo && poolCounts().main < 10) refreshPool().catch(() => {});
+}
+
+function startVideo(v, startAt, watched, isNew) {
+  const sess = S.session;
+  cur = v;
+  curWatched = watched;
+  curState = -1;
+  curShort = sess.phase === 'dessert' || (v.dur > 0 && v.dur <= SHORT_MAX_SEC);
+  curDisco = sess.phase !== 'dessert' && !isKnown(v);
+  if (isNew && sess.phase !== 'dessert') { if (curDisco) sess.discoCount++; else sess.knownCount++; }
+  sess.currentId = v.id;
+  sess.currentPos = startAt;
+  sess.currentWatched = watched;
+  S.lastChannelId = v.channelId;
+  save();
+  $('paused').hidden = true;
+  player.loadVideoById({ videoId: v.id, startSeconds: Math.floor(startAt) });
+  renderInfo();
+  showInfo();
+  renderSkip();
+  renderTime();
+  armAutoplayCheck();
+}
+
+// Phones sometimes block sound-on autoplay. If the video hasn't started after a few seconds, ask for one tap.
+function armAutoplayCheck() {
+  clearTimeout(autoplayTimer);
+  autoplayTimer = setTimeout(() => {
+    if (view === 'feed' && cur && curState !== 1 && curState !== 3 && curState !== 2) $('tap-to-play').hidden = false;
+  }, 3500);
+}
+$('tap-to-play').onclick = () => { $('tap-to-play').hidden = true; player?.playVideo(); armAutoplayCheck(); };
+
+function onPlayerState(e) {
+  curState = e.data;
+  if (e.data === YT.PlayerState.PLAYING) {
+    $('tap-to-play').hidden = true;
+    $('paused').hidden = true;
+    if (cur && (!cur.title || !cur.dur)) {
+      const d = player.getVideoData?.() || {};
+      cur.title = cur.title || d.title || '';
+      cur.channelTitle = cur.channelTitle || d.author || '';
+      cur.dur = cur.dur || Math.round(player.getDuration?.() || 0);
+      if (cur.dur && cur.dur <= SHORT_MAX_SEC) curShort = true;
+      renderInfo();
+    }
+    showInfo();
+  } else if (e.data === YT.PlayerState.PAUSED) {
+    $('paused').hidden = false;
+    showInfo(true);
+  } else if (e.data === YT.PlayerState.ENDED) {
+    onEnded();
+  }
+}
+
+function onPlayerError() {
+  if (!cur) return;
+  const v = cur;
+  cur = null;
+  recordOutcome(v, 'error'); // unplayable here (removed, private, or blocked from embedding): skip it for free
+  next(false);
+}
+
+function onEnded() {
+  if (!cur) return;
+  const v = cur, wasShort = curShort, phase = S.session.phase;
+  cur = null;
+  recordOutcome(v, 'yes');
+  S.session.watched++;
+  next();
+  if (view === 'feed' && !wasShort && phase !== 'dessert' && (v.dur || 0) >= RATE_PROMPT_MIN_SEC) askRating(v);
+}
+
+function next(countDessert = true) {
+  const sess = S.session;
+  sess.currentId = null;
+  sess.currentPos = 0;
+  sess.currentWatched = 0;
+  if (sess.phase === 'grace') return startDessertOrEnd();
+  if (sess.phase === 'dessert' && countDessert && --sess.dessertLeft <= 0) return endSession();
+  playNext();
+}
+
+function minWatch() {
+  if (!cur) return 0;
+  const d = cur.dur || player?.getDuration?.() || 0;
+  if (curShort) return d ? Math.min(15, d * 0.5) : 15;
+  return d ? Math.min(S.rules.minWatchSec, d * MIN_WATCH_FRACTION) : S.rules.minWatchSec;
+}
+
+function trySkip() {
+  if (!cur || view !== 'feed') return;
+  const sess = S.session;
+  if (sess.phase === 'grace') { // time's already up: stopping early is always allowed
+    const v = cur;
+    cur = null;
+    recordOutcome(v, 'partial');
+    return startDessertOrEnd();
+  }
+  const wait = minWatch() - curWatched;
+  if (wait > 0) return denySkip(`Skip unlocks in ${fmt(wait)}`);
+  const free = curDisco || sess.phase === 'dessert';
+  if (!free && sess.skipsUsed >= S.rules.skips) return denySkip('No skips left this session');
+  if (!free) sess.skipsUsed++;
+  const v = cur;
+  cur = null;
+  recordOutcome(v, v.dur && curWatched >= v.dur * 0.5 ? 'partial' : 'skip');
+  if (sess.phase !== 'dessert') {
+    const left = S.rules.skips - sess.skipsUsed;
+    toast(free ? 'Free skip' : `${left} skip${left === 1 ? '' : 's'} left`, 1200);
+  }
+  next();
+}
+
+function denySkip(msg) {
+  toast(msg);
+  const b = $('btn-skip');
+  b.classList.remove('shake');
+  void b.offsetWidth; // restart the animation
+  b.classList.add('shake');
+}
+
+function togglePause() {
+  if (!cur || !player) return;
+  if (curState === 1 || curState === 3) player.pauseVideo(); else { player.playVideo(); armAutoplayCheck(); }
+}
+
+/* ---------------- Feed overlay ---------------- */
+
+let infoTimer;
+function renderInfo() {
+  $('info-title').textContent = cur?.title || '';
+  $('info-channel').textContent = cur?.channelTitle || '';
+  $('info-badge').hidden = !curDisco;
+}
+
+function showInfo(sticky = false) {
+  $('info').classList.remove('faded');
+  $('timeleft').style.opacity = 1;
+  $('btn-settings').hidden = curState !== 2;
+  clearTimeout(infoTimer);
+  if (!sticky) {
+    infoTimer = setTimeout(() => {
+      if (curState === 2) return;
+      $('info').classList.add('faded');
+      $('timeleft').style.opacity = 0;
+    }, 4000);
+  }
+}
+
+function renderTime() {
+  const sess = S.session;
+  if (!sess) return;
+  const limit = sessionLimit(sess);
+  const left = limit - sess.activeSec;
+  $('timebar-fill').style.width = `${Math.min(100, (sess.activeSec / limit) * 100)}%`;
+  let label = '', note = '';
+  if (sess.phase === 'main') label = left > 60 ? `${Math.ceil(left / 60)} min left` : `${fmt(left)} left`;
+  else if (sess.phase === 'grace') { label = 'Time’s up'; note = 'Finishing this video, then you’re done'; }
+  else if (sess.phase === 'dessert') { label = 'Shorts'; note = `Last few shorts · ${sess.dessertLeft} left`; }
+  $('timeleft').textContent = label;
+  $('phase-note').textContent = note;
+  $('phase-note').hidden = !note;
+}
+
+function renderSkip() {
+  const sess = S.session;
+  const btn = $('btn-skip'), ring = $('ring-fg'), label = $('skip-label');
+  if (!sess || !cur) { ring.style.strokeDashoffset = 132; btn.className = ''; label.textContent = ''; return; }
+  if (sess.phase === 'grace') { ring.style.strokeDashoffset = 0; btn.className = 'ready'; label.textContent = 'end now'; return; }
+  const need = minWatch();
+  const p = need > 0 ? Math.min(1, curWatched / need) : 1;
+  ring.style.strokeDashoffset = 132 * (1 - p);
+  const free = curDisco || sess.phase === 'dessert';
+  const left = S.rules.skips - sess.skipsUsed;
+  const empty = !free && left <= 0;
+  btn.classList.toggle('ready', p >= 1 && !empty);
+  btn.classList.toggle('empty', empty);
+  label.textContent = free ? 'free skip' : empty ? 'no skips' : `${left} left`;
+}
+
+let rateTimer = null, rateVideo = null;
+function askRating(v) {
+  rateVideo = v;
+  $('rate').hidden = false;
+  clearTimeout(rateTimer);
+  rateTimer = setTimeout(hideRate, 8000); // ignoring it counts as "yes"
+}
+function hideRate() { $('rate').hidden = true; rateVideo = null; }
+$('rate').addEventListener('click', (e) => {
+  const r = e.target.dataset?.r;
+  if (!r) return;
+  if (r === 'no' && rateVideo) { reviseOutcome(rateVideo, 'yes', 'no'); toast('Got it. Less like that.'); }
+  hideRate();
+});
+
+// Tap = pause/play. Swipe up = skip (if unlocked).
+(function setupGestures() {
+  const t = $('touch');
+  let start = null;
+  t.addEventListener('pointerdown', (e) => { start = { x: e.clientX, y: e.clientY }; });
+  t.addEventListener('pointercancel', () => { start = null; });
+  t.addEventListener('pointerup', (e) => {
+    if (!start) return;
+    const dx = e.clientX - start.x, dy = e.clientY - start.y;
+    start = null;
+    if (dy < -60 && Math.abs(dy) > Math.abs(dx) * 1.5) trySkip();
+    else if (Math.abs(dx) < 15 && Math.abs(dy) < 15) togglePause();
+    else showInfo();
+  });
+})();
+$('btn-skip').onclick = trySkip;
+
+document.addEventListener('keydown', (e) => {
+  if (view !== 'feed' || e.target.matches('input, textarea')) return;
+  if (e.key === ' ') { e.preventDefault(); togglePause(); }
+  else if (e.key === 'ArrowUp' || e.key === 'ArrowRight') trySkip();
+});
+
+$('btn-full').onclick = async () => {
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+      window.screen.orientation?.unlock?.();
+    } else {
+      await $('stage').requestFullscreen();
+      await window.screen.orientation?.lock?.('landscape').catch(() => {});
+    }
+  } catch { /* not supported */ }
+};
+
+/* ---------------- The clock ---------------- */
+
+setInterval(() => {
+  if (view === 'end') return renderEnd();
+  if (view !== 'feed' || document.hidden || !S.session || !cur) return;
+  const sess = S.session;
+  sess.activeSec++;
+  sess.lastActive = Date.now();
+  if (curState === 1) { curWatched++; sess.watchedSec++; }
+  sess.currentWatched = curWatched;
+  try { sess.currentPos = player.getCurrentTime() || sess.currentPos; } catch { /* ignore */ }
+
+  if (sess.phase === 'main' && sess.activeSec >= sessionLimit(sess)) {
+    sess.phase = 'grace';
+    sess.graceStart = sess.activeSec;
+    showInfo();
+  } else if (sess.phase === 'grace' && sess.activeSec - sess.graceStart >= GRACE_MAX_SEC) {
+    const v = cur;
+    cur = null;
+    recordOutcome(v, 'partial');
+    startDessertOrEnd();
+    return;
+  }
+  renderTime();
+  renderSkip();
+  if (sess.activeSec % 5 === 0) save();
+}, 1000);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (view === 'feed') { try { player?.pauseVideo(); } catch { /* ignore */ } }
+    save();
+    return;
+  }
+  applyPendingRules();
+  if (view === 'feed') {
+    if (S.cooldownUntil > Date.now()) return showEnd();
+    if (S.session && Date.now() - S.session.lastActive > IDLE_RESET_MS) { cur = null; return startOrResume(); }
+    if (cur) { player?.playVideo(); armAutoplayCheck(); }
+  } else if (view === 'end') {
+    renderEnd();
+  }
+});
+
+/* ---------------- End of session / cooldown ---------------- */
+
+function showEnd() {
+  show('end');
+  const sess = S.session;
+  $('end-stats').textContent = sess
+    ? `${sess.watched} video${sess.watched === 1 ? '' : 's'} · ${Math.round(sess.watchedSec / 60)} min watched`
+    : '';
+  renderEnd();
+}
+
+function renderEnd() {
+  const cooling = S.cooldownUntil > Date.now();
+  const usedExt = S.extensionDay === dayKey();
+  $('end-back').textContent = cooling ? `Your feed is back at ${clock(S.cooldownUntil)}` : 'Your feed is ready whenever you are.';
+  $('btn-newsession').hidden = cooling;
+  $('btn-extend').hidden = !cooling;
+  $('btn-extend').disabled = usedExt;
+  $('extend-note').hidden = !cooling;
+  $('extend-note').textContent = usedExt ? 'You’ve used today’s extra 10 minutes.' : 'You get this once a day.';
+}
+
+function extendSession() {
+  if (S.extensionDay === dayKey()) return;
+  S.extensionDay = dayKey();
+  S.cooldownUntil = 0;
+  const sess = S.session || (S.session = newSession());
+  sess.phase = 'main';
+  sess.dessertDone = true;
+  sess.lastActive = Date.now();
+  sess.extraSec = sess.activeSec + EXTEND_SEC - S.rules.sessionMin * 60;
+  save();
+  showFeed();
+}
+
+(function setupHold() {
+  const btn = $('btn-extend'), fill = btn.querySelector('.hold-fill');
+  let start = 0, raf = 0;
+  const stop = () => { cancelAnimationFrame(raf); start = 0; fill.style.width = '0'; };
+  const step = () => {
+    const p = Math.min(1, (Date.now() - start) / HOLD_MS);
+    fill.style.width = `${p * 100}%`;
+    if (p >= 1) { stop(); extendSession(); } else raf = requestAnimationFrame(step);
+  };
+  btn.addEventListener('pointerdown', (e) => {
+    if (btn.disabled) return;
+    start = Date.now();
+    try { btn.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    raf = requestAnimationFrame(step);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) btn.addEventListener(ev, () => { if (start) stop(); });
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
+})();
+
+$('btn-newsession').onclick = () => { S.session = null; startOrResume(); };
+$('btn-retry').onclick = () => (S.setupDone ? startOrResume() : showOnboard());
+
+/* ---------------- Settings ---------------- */
+
+function openSettings() {
+  returnTo = view;
+  if (view === 'feed') { try { player?.pauseVideo(); } catch { /* ignore */ } }
+  renderSettings();
+  show('settings');
+  $('settings').scrollTop = 0;
+}
+
+function closeSettings() {
+  if (!S.setupDone) return showOnboard();
+  if (S.cooldownUntil > Date.now() || returnTo === 'end') return showEnd();
+  if (returnTo === 'feed' && cur) { show('feed'); player.playVideo(); armAutoplayCheck(); return; }
+  startOrResume();
+}
+
+function renderSettings() {
+  const list = $('set-channels');
+  list.innerHTML = '';
+  const chans = Object.values(S.channels).filter((c) => c.source !== 'seen')
+    .sort((a, b) => (a.source === 'followed' ? 0 : 1) - (b.source === 'followed' ? 0 : 1) || (a.title || '').localeCompare(b.title || ''));
+  if (!chans.length) list.innerHTML = '<li class="muted">No channels yet.</li>';
+  for (const c of chans) {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.textContent = c.title || 'A channel found for you';
+    if (c.source === 'discovered') {
+      const tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.textContent = ' · found for you';
+      name.appendChild(tag);
+    }
+    const x = document.createElement('button');
+    x.className = 'x';
+    x.textContent = '×';
+    x.setAttribute('aria-label', `Remove ${c.title}`);
+    x.onclick = () => {
+      c.source = 'seen';
+      for (const v of Object.values(S.pool)) if (v.channelId === c.id) delete S.pool[v.id];
+      save();
+      renderSettings();
+    };
+    li.append(name, x);
+    list.appendChild(li);
+  }
+
+  const chips = $('set-topics');
+  chips.innerHTML = '';
+  for (const t of S.topics) {
+    const chip = document.createElement('span');
+    chip.textContent = t;
+    const x = document.createElement('button');
+    x.className = 'x';
+    x.textContent = '×';
+    x.setAttribute('aria-label', `Remove ${t}`);
+    x.onclick = () => { S.topics = S.topics.filter((o) => o !== t); save(); renderSettings(); };
+    chip.appendChild(x);
+    chips.appendChild(chip);
+  }
+
+  renderRules($('set-rules'), S.rules);
+  const pend = $('set-pending');
+  pend.hidden = !S.pendingRules;
+  if (S.pendingRules) pend.textContent = `Starting tomorrow: ${describeRules(S.pendingRules.rules)}`;
+  $('set-key').value = S.demo ? '' : S.apiKey;
+  $('set-quota').textContent = S.demo
+    ? 'Demo mode. Reset everything to set up your real feed.'
+    : `YouTube API used today: ${quotaUsed().toLocaleString()} of ${QUOTA_PER_DAY.toLocaleString()} (free, resets at midnight Pacific).`;
+}
+
+$('btn-settings').onclick = openSettings;
+$('btn-settings2').onclick = openSettings;
+$('btn-problem-settings').onclick = openSettings;
+$('set-close').onclick = closeSettings;
+
+$('set-channel-btn').onclick = async () => {
+  const input = $('set-channel-add');
+  const text = input.value.trim();
+  if (!text) return;
+  if (!S.apiKey && !S.demo) return toast('Add your API key first.');
+  try {
+    const c = await resolveChannel(text);
+    if (!c) return toast('Couldn’t find that channel. Try its @handle.');
+    addChannel(c.id, c.title, 'followed');
+    S.lastRefresh = 0;
+    save();
+    input.value = '';
+    renderSettings();
+    toast(`Following ${c.title}`);
+    refreshPool().catch(() => {});
+  } catch (e) { toast(isKeyError(e) ? 'Your API key isn’t working.' : e.message); }
+};
+
+$('set-topic-btn').onclick = () => {
+  const input = $('set-topic-add');
+  const t = input.value.trim();
+  if (!t || S.topics.includes(t)) return;
+  S.topics.push(t);
+  S.lastRefresh = 0;
+  save();
+  input.value = '';
+  renderSettings();
+  refreshPool().catch(() => {});
+};
+
+$('set-video-btn').onclick = async () => {
+  const input = $('set-video-add');
+  const id = parseVideoId(input.value, true);
+  if (!id) return toast('That doesn’t look like a YouTube link.');
+  if (!S.queue.includes(id)) S.queue.push(id);
+  delete S.seen[id];
+  save();
+  input.value = '';
+  toast('Added. It plays next.');
+  if (S.apiKey && !S.demo && !S.pool[id]) {
+    try { const [v] = await fetchDetails([id], () => 'shared'); if (v) { S.pool[id] = v; save(); } } catch { /* fine */ }
+  }
+};
+
+$('set-rules-save').onclick = () => {
+  const { now, later } = proposeRules(readRules($('set-rules')));
+  const parts = [];
+  if (Object.keys(now).length) parts.push('Stricter rules applied now.');
+  if (Object.keys(later).length) parts.push('Looser rules start tomorrow.');
+  toast(parts.join(' ') || 'No changes.', 2500);
+  renderSettings();
+};
+
+$('set-key').addEventListener('change', () => {
+  const k = $('set-key').value.trim();
+  if (!k || S.demo) return;
+  S.apiKey = k;
+  save();
+  toast('Key saved.');
+});
+
+$('set-refresh').onclick = async () => {
+  toast('Looking for new videos…', 10000);
+  try {
+    const n = await refreshPool(true);
+    toast(n ? `Found ${n} new video${n === 1 ? '' : 's'}.` : 'Nothing new right now.');
+  } catch (e) { toast(isKeyError(e) ? 'Your API key isn’t working.' : e.message); }
+  renderSettings();
+};
+
+$('set-reset').onclick = () => {
+  if (!confirm('This deletes your channels, topics, rules, and history from this phone. Continue?')) return;
+  localStorage.removeItem(STORE_KEY);
+  location.href = location.pathname;
+};
+
+boot();

@@ -1,0 +1,205 @@
+<!doctype html>
+<!-- Slowfeed © 2026 nullPtrErikaS. All rights reserved. See LICENSE. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0b0f">
+  <title>Slowfeed</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- Loading -->
+  <section id="loading" class="screen center">
+    <div class="spinner"></div>
+    <p id="loading-text" class="muted">Getting your feed ready…</p>
+    <button id="btn-retry" class="btn ghost" hidden>Try again</button>
+    <button id="btn-problem-settings" class="link-btn" hidden>Settings</button>
+  </section>
+
+  <!-- First-time setup -->
+  <section id="onboard" class="screen scroll" hidden>
+    <div class="wrap">
+      <h1>Slowfeed</h1>
+      <p class="muted">Set this up once. After that, opening the app just plays.</p>
+
+      <label class="field">
+        <span>YouTube API key</span>
+        <input id="ob-key" type="text" autocomplete="off" spellcheck="false" placeholder="AIza…">
+        <details class="help">
+          <summary>How do I get one? (free, about 3 minutes)</summary>
+          <ol>
+            <li>Open <b>console.cloud.google.com</b> and sign in.</li>
+            <li>Create a project (any name).</li>
+            <li>Search for <b>YouTube Data API v3</b> and click <b>Enable</b>.</li>
+            <li>Go to <b>Credentials → Create credentials → API key</b>.</li>
+            <li>Copy the key and paste it here.</li>
+          </ol>
+        </details>
+      </label>
+
+      <label class="field">
+        <span>Channels you like</span>
+        <textarea id="ob-channels" rows="5" spellcheck="false" placeholder="@veritasium&#10;@kurzgesagt&#10;youtube.com/@3blue1brown"></textarea>
+        <small class="muted">One per line. A handle, a channel link, or just the name.</small>
+      </label>
+
+      <label class="field">
+        <span>Topics you're into</span>
+        <input id="ob-topics" type="text" placeholder="space, cooking, history, basketball">
+        <small class="muted">Separate with commas. Used to discover new stuff.</small>
+      </label>
+
+      <h2>Your rules</h2>
+      <div class="rules" id="ob-rules"></div>
+
+      <p id="ob-error" class="error" hidden></p>
+      <button id="ob-start" class="btn primary big">Start my feed</button>
+      <button id="ob-demo" class="link-btn">Just looking? Try a demo feed first (no key needed)</button>
+      <p class="muted small legal">
+        Slowfeed uses YouTube API Services. By using it you agree to the
+        <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">YouTube Terms of Service</a>.
+        See the <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Google Privacy Policy</a>.
+        Slowfeed has no server: everything you enter stays on this device.<br>
+        © 2026 nullPtrErikaS. All rights reserved. Not affiliated with YouTube or Google.
+      </p>
+    </div>
+  </section>
+
+  <!-- The feed -->
+  <section id="feed" class="screen" hidden>
+    <div id="stage">
+      <div id="player"></div>
+      <div id="touch"></div>
+
+      <div id="timebar"><div id="timebar-fill"></div></div>
+      <div id="timeleft" class="chip"></div>
+
+      <button id="btn-full" class="icon-btn" aria-label="Fullscreen">
+        <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M4 9V4h5v2H6v3H4zm10-5h6v5h-2V6h-4V4zM6 15v3h3v2H4v-5h2zm12 0h2v5h-6v-2h4v-3z"/></svg>
+      </button>
+
+      <div id="paused" hidden>
+        <svg viewBox="0 0 24 24" width="64" height="64"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+      </div>
+
+      <div id="tap-to-play" class="center" hidden>
+        <button class="btn primary big">Tap to play</button>
+      </div>
+
+      <div id="info">
+        <div id="info-badge" class="badge" hidden>New for you</div>
+        <div id="info-title"></div>
+        <div id="info-channel" class="muted"></div>
+        <button id="btn-settings" class="link-btn" hidden>Settings</button>
+      </div>
+
+      <button id="btn-skip" aria-label="Skip">
+        <svg class="ring" viewBox="0 0 48 48"><circle class="ring-bg" cx="24" cy="24" r="21"/><circle id="ring-fg" class="ring-fg" cx="24" cy="24" r="21"/></svg>
+        <span class="skip-arrow">
+          <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M12 4l-7 7h4v9h6v-9h4z"/></svg>
+        </span>
+        <span id="skip-label" class="skip-label"></span>
+      </button>
+
+      <div id="phase-note" class="chip" hidden></div>
+      <div id="rate" hidden>
+        <span id="rate-q">Worth it?</span>
+        <button data-r="yes" class="btn small">Yes</button>
+        <button data-r="no" class="btn small ghost">Not really</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Session over / cooldown -->
+  <section id="end" class="screen center" hidden>
+    <div class="wrap narrow">
+      <h1 id="end-title">That's it for now.</h1>
+      <p id="end-stats" class="muted"></p>
+      <p id="end-back" class="big-text"></p>
+      <button id="btn-extend" class="btn hold">
+        <span class="hold-fill"></span>
+        <span class="hold-text">Hold for 10 more minutes</span>
+      </button>
+      <p id="extend-note" class="muted small"></p>
+      <button id="btn-newsession" class="btn primary big" hidden>Start a new session</button>
+      <button id="btn-settings2" class="link-btn">Settings</button>
+    </div>
+  </section>
+
+  <!-- Something was shared into the app -->
+  <section id="shared" class="screen center" hidden>
+    <div class="wrap narrow">
+      <div class="check">✓</div>
+      <h1 id="shared-title">Saved to your feed</h1>
+      <p id="shared-sub" class="muted">You can go back to what you were doing.</p>
+      <button id="btn-shared-open" class="btn ghost">Open my feed</button>
+    </div>
+  </section>
+
+  <!-- Settings -->
+  <section id="settings" class="screen scroll" hidden>
+    <div class="wrap">
+      <div class="row-between">
+        <h1>Settings</h1>
+        <button id="set-close" class="btn ghost small">Done</button>
+      </div>
+
+      <h2>Channels</h2>
+      <ul id="set-channels" class="list"></ul>
+      <div class="add-row">
+        <input id="set-channel-add" type="text" placeholder="@handle or channel link" spellcheck="false">
+        <button id="set-channel-btn" class="btn small">Add</button>
+      </div>
+
+      <h2>Topics</h2>
+      <div id="set-topics" class="chips"></div>
+      <div class="add-row">
+        <input id="set-topic-add" type="text" placeholder="Add a topic">
+        <button id="set-topic-btn" class="btn small">Add</button>
+      </div>
+
+      <h2>Add a video</h2>
+      <div class="add-row">
+        <input id="set-video-add" type="text" placeholder="Paste a YouTube link" spellcheck="false">
+        <button id="set-video-btn" class="btn small">Add</button>
+      </div>
+      <small class="muted">On your phone it's easier to tap Share in the YouTube app and pick Slowfeed.</small>
+
+      <h2>Rules</h2>
+      <p class="muted small">Stricter changes apply right away. Looser ones start tomorrow, so you can't loosen them in a weak moment.</p>
+      <div class="rules" id="set-rules"></div>
+      <p id="set-pending" class="note" hidden></p>
+      <button id="set-rules-save" class="btn primary">Save rules</button>
+
+      <h2>Other</h2>
+      <label class="field">
+        <span>YouTube API key</span>
+        <input id="set-key" type="text" autocomplete="off" spellcheck="false">
+      </label>
+      <p id="set-quota" class="muted small"></p>
+      <div class="btn-col">
+        <button id="set-refresh" class="btn ghost">Find new videos now</button>
+        <button id="set-reset" class="btn ghost danger">Reset everything</button>
+      </div>
+      <p class="muted small legal">
+        Slowfeed © 2026 nullPtrErikaS. All rights reserved.<br>
+        Uses YouTube API Services:
+        <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">YouTube Terms of Service</a> ·
+        <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Google Privacy Policy</a>.
+        Videos belong to their creators. Not affiliated with YouTube or Google.
+        Everything you set here stays on this device.
+      </p>
+    </div>
+  </section>
+
+  <div id="toast" hidden></div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
