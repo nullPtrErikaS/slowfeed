@@ -124,10 +124,12 @@ async function yt(endpoint, params, cost) {
   catch { const e = new Error('No internet connection'); e.reason = 'network'; throw e; }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const reason = body.error?.errors?.[0]?.reason || body.error?.status || String(res.status);
+    const reason = body.error?.errors?.[0]?.reason || body.error?.details?.find((d) => d.reason)?.reason ||
+      body.error?.status || String(res.status);
     if (reason === 'quotaExceeded' || reason === 'dailyLimitExceeded') S.quota.used = QUOTA_PER_DAY;
     const e = new Error(body.error?.message || 'YouTube error');
     e.reason = reason;
+    e.status = res.status;
     throw e;
   }
   return body;
@@ -136,6 +138,14 @@ async function yt(endpoint, params, cost) {
 function isKeyError(e) {
   return /keyInvalid|keyExpired|API_KEY|accessNotConfigured|ipRefererBlocked|ReferrerBlocked/i.test(e.reason || '') ||
     /API key|has not been used in project|is disabled|referer/i.test(e.message || '');
+}
+
+// Plain-language help for a rejected key. Returns null if the error isn't about the key.
+function keyHelp(e) {
+  if (!e || !(isKeyError(e) || e.status === 400 || e.status === 403) || e.reason === 'quotaExceeded') return null;
+  return `Google rejected your API key ("${e.message}"). If you just created or changed the key, wait 5 minutes ` +
+    'and try again. If it still fails, check in Google Cloud that "YouTube Data API v3" is enabled, and that the ' +
+    `key's website restriction is exactly ${location.origin}/*`;
 }
 
 function parseVideoId(text, allowBare = false) {

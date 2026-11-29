@@ -39,7 +39,7 @@ function loading(text) {
 
 function showProblem(e) {
   let msg = e?.message || 'Something went wrong.';
-  if (isKeyError(e || {})) msg = 'Your YouTube API key isn’t working. Check it in Settings.';
+  if (keyHelp(e)) msg = keyHelp(e);
   else if (e?.reason === 'quota') msg = 'You’ve hit YouTube’s free daily limit. It resets at midnight Pacific time.';
   loading(msg);
   $('loading').querySelector('.spinner').hidden = true;
@@ -114,9 +114,7 @@ $('ob-start').onclick = async () => {
     loading('Finding videos for you…');
     await refreshPool(true);
   } catch (e) {
-    return fail(isKeyError(e)
-      ? 'That API key didn’t work. Make sure you copied all of it and turned on “YouTube Data API v3”.'
-      : e.message);
+    return fail(keyHelp(e) || e.message);
   }
   if (!poolCounts().main) {
     return fail(missed.length ? `Couldn’t find: ${missed.join(', ')}. Try their @handle.` : 'Couldn’t find any videos yet. Try more channels or topics.');
