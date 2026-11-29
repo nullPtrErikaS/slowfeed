@@ -239,7 +239,78 @@ function setPassthrough(on) {
   passthrough = on;
   $('touch').style.pointerEvents = on ? 'none' : '';
   $('btn-skip').hidden = on;
+  $('scrub').hidden = on;
 }
+
+// Timeline scrubbing. Rewinding is always allowed. Jumping ahead follows the skip rules: it unlocks with the
+// skip button, needs a skip left (unless this video skips free), and jumping to the very end uses a skip.
+let dragging = false, seekGraceUntil = 0;
+function tc(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+function scrubDur() { try { return cur?.dur || player?.getDuration?.() || 0; } catch { return 0; } }
+function renderScrub(pos) {
+  if (dragging) return;
+  const d = scrubDur();
+  const p = d ? Math.min(100, (pos / d) * 100) : 0;
+  $('scrub-fill').style.width = `${p}%`;
+  $('scrub-knob').style.left = `${p}%`;
+}
+function canScrubForward() {
+  const sess = S.session;
+  if (!cur || !sess) return false;
+  if (sess.phase === 'grace') return true;
+  const free = curDisco || sess.phase === 'dessert';
+  return minWatch() - curWatched <= 0 && (free || sess.skipsUsed < S.rules.skips);
+}
+function scrubTo(t) {
+  if (!cur || !player) return;
+  let pos = 0;
+  try { pos = player.getCurrentTime() || 0; } catch { /* ignore */ }
+  const d = scrubDur();
+  if (t > pos + 2) {
+    if (!canScrubForward()) {
+      renderScrub(pos);
+      const wait = minWatch() - curWatched;
+      return denySkip(wait > 0 ? `Jumping ahead unlocks in ${fmt(wait)}` : 'No skips left, so you can only rewind');
+    }
+    if (d && t >= d - 3) { renderScrub(pos); return trySkip(); } // dragging to the end = skipping
+  }
+  player.seekTo(t, true);
+  lastPos = t;
+  stallSec = 0;
+  seekGraceUntil = Date.now() + 4000; // loading after a jump isn't an ad
+  renderScrub(t);
+}
+(function setupScrub() {
+  const bar = $('scrub'), track = $('scrub-track'), label = $('scrub-time');
+  let target = 0;
+  const preview = (e) => {
+    const d = scrubDur();
+    if (!d) return;
+    const r = track.getBoundingClientRect();
+    const p = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    target = p * d;
+    $('scrub-fill').style.width = `${p * 100}%`;
+    $('scrub-knob').style.left = `${p * 100}%`;
+    label.textContent = `${tc(target)} / ${tc(d)}`;
+    label.hidden = false;
+  };
+  const stop = () => { dragging = false; bar.classList.remove('active'); label.hidden = true; };
+  bar.addEventListener('pointerdown', (e) => {
+    if (!cur) return;
+    dragging = true;
+    bar.classList.add('active');
+    try { bar.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    preview(e);
+    showInfo();
+  });
+  bar.addEventListener('pointermove', (e) => { if (dragging) preview(e); });
+  bar.addEventListener('pointerup', () => { if (!dragging) return; stop(); scrubTo(target); });
+  bar.addEventListener('pointercancel', () => { stop(); renderScrub(lastPos || 0); });
+})();
 
 const SPEEDS = [1, 1.25, 1.5, 1.75, 2];
 function applySpeed() {
@@ -321,6 +392,8 @@ function startVideo(v, startAt, watched, isNew) {
   stallSec = 0;
   unlockUntil = 0;
   setPassthrough(false);
+  dragging = false;
+  renderScrub(startAt);
   curShort = sess.phase === 'dessert' || (v.dur > 0 && v.dur <= SHORT_MAX_SEC);
   curDisco = sess.phase !== 'dessert' && !isKnown(v);
   if (isNew && sess.phase !== 'dessert') { if (curDisco) sess.discoCount++; else sess.knownCount++; }
@@ -380,8 +453,19 @@ function onPlayerError() {
 
 function onEnded() {
   if (!cur) return;
-  const v = cur, wasShort = curShort, phase = S.session.phase;
+  const v = cur, wasShort = curShort, phase = S.session.phase, free = curDisco || phase === 'dessert';
   cur = null;
+  // Reached the end mostly by jumping ahead? Then it was really a skip.
+  const skimmed = !wasShort && v.dur > 0 && curWatched < v.dur * 0.5;
+  if (skimmed) {
+    if (!free && phase === 'main' && S.session.skipsUsed < S.rules.skips) {
+      S.session.skipsUsed++;
+      toast('You jumped through most of it, so it counted as a skip', 2200);
+    }
+    recordOutcome(v, 'partial');
+    next();
+    return;
+  }
   recordOutcome(v, 'yes');
   S.session.watched++;
   next();
@@ -454,6 +538,7 @@ function renderInfo() {
 function showInfo(sticky = false) {
   $('info').classList.remove('faded');
   $('timeleft').style.opacity = 1;
+  $('scrub').classList.add('show');
   $('btn-settings').hidden = curState !== 2;
   clearTimeout(infoTimer);
   if (!sticky) {
@@ -461,6 +546,7 @@ function showInfo(sticky = false) {
       if (curState === 2) return;
       $('info').classList.add('faded');
       $('timeleft').style.opacity = 0;
+      $('scrub').classList.remove('show');
     }, 4000);
   }
 }
@@ -584,10 +670,11 @@ setInterval(() => {
     sess.watchedSec++;
     sess.currentPos = pos;
     stallSec = 0;
-  } else if (curState !== 2 && curState !== 0) {
+  } else if (curState !== 2 && curState !== 0 && Date.now() > seekGraceUntil) {
     stallSec++;
   }
   setPassthrough(foreign || stallSec >= 2 || Date.now() < unlockUntil);
+  if (!foreign) renderScrub(pos);
   sess.currentWatched = curWatched;
 
   if (sess.phase === 'main' && sess.activeSec >= sessionLimit(sess)) {

@@ -18,6 +18,9 @@ right away, and when your time is up it stops.
 - **Your rules are locked.** Stricter changes apply right away. Looser ones start the next day.
 - **Speed.** Tap the speed button (top right) to cycle 1x → 1.25x → 1.5x → 1.75x → 2x. It remembers your choice.
   The skip timer counts video time, so at 2x the 2-minute unlock takes 1 real minute.
+- **Timeline.** Drag the line at the bottom to move around in a video. Rewinding always works. Jumping ahead
+  follows the skip rules: it unlocks when the skip button does and needs a skip left (unless the video skips
+  free). Dragging to the end, or jumping through most of a video, counts as a skip.
 - **Ads.** When an ad plays, the app steps aside so YouTube's own "Skip Ad" button works. If that ever misses,
   press and hold anywhere on the video to unlock YouTube's buttons for 8 seconds.
 - **Leaving doesn't reset anything.** If you close the app mid-video, it picks up where you left off with the
