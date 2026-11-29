@@ -71,7 +71,19 @@ function describeRules(obj) {
 
 function boot() {
   load();
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    // When a new version installs, reload once so it shows right away (not on the next open).
+    // Skipped while you're typing in setup or settings; it applies next time instead.
+    const hadOldVersion = !!navigator.serviceWorker.controller;
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadOldVersion || reloading || view === 'onboard' || view === 'settings') return;
+      reloading = true;
+      save();
+      location.reload();
+    });
+    navigator.serviceWorker.register('sw.js').then((r) => r.update()).catch(() => {});
+  }
   applyPendingRules();
   const p = new URLSearchParams(location.search);
   if (p.has('text') || p.has('url') || p.has('title')) {
