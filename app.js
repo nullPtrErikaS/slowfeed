@@ -227,8 +227,32 @@ function startDessertOrEnd() {
 /* ---------------- Player ---------------- */
 
 let player = null, playerReady = null;
-let cur = null, curShort = false, curDisco = false, curWatched = 0, curState = -1;
+let cur = null, curShort = false, curDisco = false, curWatched = 0, curState = -1, curDurGuessed = false;
 let autoplayTimer = null;
+
+// Ads: our tap layer normally covers YouTube's player so its links can't pull you into the YouTube app.
+// While an ad plays (the video's own clock stops, or the player reports a different video), the layer
+// steps aside so YouTube's "Skip Ad" button can be tapped. A long press also unlocks it for 8 seconds.
+let passthrough = false, lastPos = null, stallSec = 0, unlockUntil = 0;
+function setPassthrough(on) {
+  if (on === passthrough) return;
+  passthrough = on;
+  $('touch').style.pointerEvents = on ? 'none' : '';
+  $('btn-skip').hidden = on;
+}
+
+const SPEEDS = [1, 1.25, 1.5, 1.75, 2];
+function applySpeed() {
+  $('btn-speed').textContent = `${S.speed}x`;
+  try { if (player && player.getPlaybackRate() !== S.speed) player.setPlaybackRate(S.speed); } catch { /* not ready */ }
+}
+$('btn-speed').onclick = () => {
+  const i = SPEEDS.indexOf(S.speed);
+  S.speed = SPEEDS[(i + 1) % SPEEDS.length];
+  save();
+  applySpeed();
+  toast(`${S.speed}x speed`, 900);
+};
 
 function ensurePlayer() {
   if (playerReady) return playerReady;
@@ -256,6 +280,7 @@ async function showFeed() {
   }
   show('feed');
   renderTime();
+  $('btn-speed').textContent = `${S.speed}x`;
   try { await ensurePlayer(); } catch (e) { return showProblem(e); }
   if (cur) { player.playVideo(); armAutoplayCheck(); return; }
   playNext(true);
@@ -291,6 +316,11 @@ function startVideo(v, startAt, watched, isNew) {
   cur = v;
   curWatched = watched;
   curState = -1;
+  curDurGuessed = !v.dur;
+  lastPos = null;
+  stallSec = 0;
+  unlockUntil = 0;
+  setPassthrough(false);
   curShort = sess.phase === 'dessert' || (v.dur > 0 && v.dur <= SHORT_MAX_SEC);
   curDisco = sess.phase !== 'dessert' && !isKnown(v);
   if (isNew && sess.phase !== 'dessert') { if (curDisco) sess.discoCount++; else sess.knownCount++; }
@@ -322,6 +352,7 @@ function onPlayerState(e) {
   if (e.data === YT.PlayerState.PLAYING) {
     $('tap-to-play').hidden = true;
     $('paused').hidden = true;
+    applySpeed();
     if (cur && (!cur.title || !cur.dur)) {
       const d = player.getVideoData?.() || {};
       cur.title = cur.title || d.title || '';
@@ -480,13 +511,27 @@ $('rate').addEventListener('click', (e) => {
   hideRate();
 });
 
-// Tap = pause/play. Swipe up = skip (if unlocked).
+// Tap = pause/play. Swipe up = skip (if unlocked). Long press = let taps reach YouTube's buttons for 8 sec.
 (function setupGestures() {
   const t = $('touch');
-  let start = null;
-  t.addEventListener('pointerdown', (e) => { start = { x: e.clientX, y: e.clientY }; });
-  t.addEventListener('pointercancel', () => { start = null; });
+  let start = null, pressTimer = null;
+  const cancelPress = () => { clearTimeout(pressTimer); pressTimer = null; };
+  t.addEventListener('pointerdown', (e) => {
+    start = { x: e.clientX, y: e.clientY };
+    cancelPress();
+    pressTimer = setTimeout(() => {
+      start = null;
+      unlockUntil = Date.now() + 8000;
+      setPassthrough(true);
+      toast('YouTube’s buttons work for 8 seconds (for Skip Ad)', 2500);
+    }, 600);
+  });
+  t.addEventListener('pointermove', (e) => {
+    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 15) cancelPress();
+  });
+  t.addEventListener('pointercancel', () => { start = null; cancelPress(); });
   t.addEventListener('pointerup', (e) => {
+    cancelPress();
     if (!start) return;
     const dx = e.clientX - start.x, dy = e.clientY - start.y;
     start = null;
@@ -523,9 +568,27 @@ setInterval(() => {
   const sess = S.session;
   sess.activeSec++;
   sess.lastActive = Date.now();
-  if (curState === 1) { curWatched++; sess.watchedSec++; }
+
+  // Count only real progress through the video itself (ads don't count; at 2x it counts double).
+  let pos = 0, dur = 0, vid = '';
+  try { pos = player.getCurrentTime() || 0; dur = player.getDuration() || 0; vid = player.getVideoData?.()?.video_id || ''; } catch { /* ignore */ }
+  const delta = lastPos === null ? 0 : pos - lastPos;
+  lastPos = pos;
+  const foreign = (vid && vid !== cur.id) || (!curDurGuessed && cur.dur > 0 && dur > 0 && Math.abs(dur - cur.dur) > 3);
+  if (!foreign && delta > 0.1 && delta < 6) {
+    if (curDurGuessed && dur > 0) { // length wasn't known up front: learn it from real playback, not from an ad
+      cur.dur = Math.round(dur);
+      curShort = sess.phase === 'dessert' || cur.dur <= SHORT_MAX_SEC;
+    }
+    curWatched += delta;
+    sess.watchedSec++;
+    sess.currentPos = pos;
+    stallSec = 0;
+  } else if (curState !== 2 && curState !== 0) {
+    stallSec++;
+  }
+  setPassthrough(foreign || stallSec >= 2 || Date.now() < unlockUntil);
   sess.currentWatched = curWatched;
-  try { sess.currentPos = player.getCurrentTime() || sess.currentPos; } catch { /* ignore */ }
 
   if (sess.phase === 'main' && sess.activeSec >= sessionLimit(sess)) {
     sess.phase = 'grace';
@@ -764,6 +827,7 @@ $('set-refresh').onclick = async () => {
 
 $('set-reset').onclick = () => {
   if (!confirm('This deletes your channels, topics, rules, and history from this phone. Continue?')) return;
+  S = freshState(); // the page saves on close, so clear memory too or the old data gets written back
   localStorage.removeItem(STORE_KEY);
   location.href = location.pathname;
 };

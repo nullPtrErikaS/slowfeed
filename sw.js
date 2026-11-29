@@ -1,12 +1,12 @@
 // Slowfeed © 2026 nullPtrErikaS. All rights reserved. See LICENSE.
 // Keeps the app shell cached so the app opens instantly, even on a slow connection.
 // Serves the cached copy right away and refreshes it in the background.
-const CACHE = 'slowfeed-v3';
+const CACHE = 'slowfeed-v4';
 const SHELL = ['./', 'index.html', 'style.css', 'data.js', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -27,7 +27,8 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(
     caches.open(CACHE).then(async (cache) => {
       const cached = await cache.match(key, { ignoreSearch: true });
-      const fresh = fetch(req).then((res) => {
+      // 'no-cache' makes the browser check the server instead of reusing a stale copy, so updates arrive next open.
+      const fresh = fetch(req.url, { cache: 'no-cache' }).then((res) => {
         if (res.ok) cache.put(key, res.clone());
         return res;
       }).catch(() => cached);

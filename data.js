@@ -34,7 +34,7 @@ const STORE_KEY = 'slowfeed.v1';
 
 function freshState() {
   return {
-    apiKey: '', demo: false, setupDone: false,
+    apiKey: '', demo: false, setupDone: false, speed: 1,
     rules: { ...DEFAULT_RULES }, pendingRules: null,
     channels: {},   // id -> { id, title, source: followed|discovered|seen, yes, no, skips, lastFetched, featuredChecked }
     topics: [],
