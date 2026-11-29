@@ -228,7 +228,6 @@ function startDessertOrEnd() {
 
 let player = null, playerReady = null;
 let cur = null, curShort = false, curDisco = false, curWatched = 0, curState = -1, curDurGuessed = false;
-let autoplayTimer = null;
 
 // Ads: our tap layer normally covers YouTube's player so its links can't pull you into the YouTube app.
 // While an ad plays (the video's own clock stops, or the player reports a different video), the layer
@@ -353,7 +352,7 @@ async function showFeed() {
   renderTime();
   $('btn-speed').textContent = `${S.speed}x`;
   try { await ensurePlayer(); } catch (e) { return showProblem(e); }
-  if (cur) { player.playVideo(); armAutoplayCheck(); return; }
+  if (cur) { player.playVideo(); return; }
   playNext(true);
 }
 
@@ -408,22 +407,13 @@ function startVideo(v, startAt, watched, isNew) {
   showInfo();
   renderSkip();
   renderTime();
-  armAutoplayCheck();
 }
 
-// Phones sometimes block sound-on autoplay. If the video hasn't started after a few seconds, ask for one tap.
-function armAutoplayCheck() {
-  clearTimeout(autoplayTimer);
-  autoplayTimer = setTimeout(() => {
-    if (view === 'feed' && cur && curState !== 1 && curState !== 3 && curState !== 2) $('tap-to-play').hidden = false;
-  }, 3500);
-}
-$('tap-to-play').onclick = () => { $('tap-to-play').hidden = true; player?.playVideo(); armAutoplayCheck(); };
+// If a phone blocks autoplay, a tap anywhere on the video starts it (see togglePause), so no extra button.
 
 function onPlayerState(e) {
   curState = e.data;
   if (e.data === YT.PlayerState.PLAYING) {
-    $('tap-to-play').hidden = true;
     $('paused').hidden = true;
     applySpeed();
     if (cur && (!cur.title || !cur.dur)) {
@@ -523,7 +513,7 @@ function denySkip(msg) {
 
 function togglePause() {
   if (!cur || !player) return;
-  if (curState === 1 || curState === 3) player.pauseVideo(); else { player.playVideo(); armAutoplayCheck(); }
+  if (curState === 1 || curState === 3) player.pauseVideo(); else { player.playVideo(); }
 }
 
 /* ---------------- Feed overlay ---------------- */
@@ -703,7 +693,7 @@ document.addEventListener('visibilitychange', () => {
   if (view === 'feed') {
     if (S.cooldownUntil > Date.now()) return showEnd();
     if (S.session && Date.now() - S.session.lastActive > IDLE_RESET_MS) { cur = null; return startOrResume(); }
-    if (cur) { player?.playVideo(); armAutoplayCheck(); }
+    if (cur) { player?.playVideo(); }
   } else if (view === 'end') {
     renderEnd();
   }
@@ -779,7 +769,7 @@ function openSettings() {
 function closeSettings() {
   if (!S.setupDone) return showOnboard();
   if (S.cooldownUntil > Date.now() || returnTo === 'end') return showEnd();
-  if (returnTo === 'feed' && cur) { show('feed'); player.playVideo(); armAutoplayCheck(); return; }
+  if (returnTo === 'feed' && cur) { show('feed'); player.playVideo(); return; }
   startOrResume();
 }
 
