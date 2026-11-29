@@ -97,6 +97,8 @@ input:focus, textarea:focus { border-color: var(--accent); }
   border-radius: 999px; padding: 5px 10px; pointer-events: none; }
 #timeleft { top: calc(12px + var(--safe-top)); left: 12px; transition: opacity .4s; }
 #btn-full { position: absolute; z-index: 3; top: calc(8px + var(--safe-top)); right: 10px; }
+#btn-gear { position: absolute; z-index: 3; top: calc(8px + var(--safe-top)); right: 114px; }
+#info-time { font-size: 13px; margin-top: 4px; color: rgba(255,255,255,.85); font-variant-numeric: tabular-nums; }
 #btn-speed { position: absolute; z-index: 3; top: calc(8px + var(--safe-top)); right: 58px; width: auto; min-width: 48px;
   padding: 0 10px; border-radius: 20px; font: 600 14px system-ui, sans-serif; }
 #phase-note { top: calc(52px + var(--safe-top)); left: 50%; transform: translateX(-50%); white-space: nowrap; }

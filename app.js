@@ -275,6 +275,15 @@ function renderScrub(pos) {
   $('scrub-fill').style.width = `${p}%`;
   $('scrub-knob').style.left = `${p}%`;
 }
+// "3:12 / 10:35 · 4 min left" (time left is real time, so it accounts for your playback speed)
+function renderClock(pos) {
+  const d = cur?.dur || 0;
+  if (!cur || !d) { $('info-time').textContent = ''; return; }
+  const left = Math.max(0, (d - pos) / (S.speed || 1));
+  const leftText = left >= 60 ? `${Math.ceil(left / 60)} min left` : `${Math.ceil(left)} sec left`;
+  $('info-time').textContent = `${tc(pos)} / ${tc(d)} · ${leftText}`;
+}
+
 function canScrubForward() {
   const sess = S.session;
   if (!cur || !sess) return false;
@@ -413,6 +422,7 @@ function startVideo(v, startAt, watched, isNew) {
   setPassthrough(false);
   dragging = false;
   renderScrub(startAt);
+  renderClock(startAt);
   curShort = sess.phase === 'dessert' || (v.dur > 0 && v.dur <= SHORT_MAX_SEC);
   curDisco = sess.phase !== 'dessert' && !isKnown(v);
   if (isNew && sess.phase !== 'dessert') { if (curDisco) sess.discoCount++; else sess.knownCount++; }
@@ -707,7 +717,7 @@ setInterval(() => {
     stallSec++;
   }
   setPassthrough(foreign || stallSec >= 2 || Date.now() < unlockUntil);
-  if (!foreign) renderScrub(pos);
+  if (!foreign) { renderScrub(pos); renderClock(pos); }
   sess.currentWatched = curWatched;
 
   if (sess.phase === 'main' && sess.activeSec >= sessionLimit(sess)) {
@@ -881,6 +891,7 @@ function renderSettings() {
 }
 
 $('btn-settings').onclick = openSettings;
+$('btn-gear').onclick = openSettings;
 $('btn-settings2').onclick = openSettings;
 $('btn-problem-settings').onclick = openSettings;
 $('set-close').onclick = closeSettings;
