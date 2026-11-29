@@ -134,6 +134,7 @@
       </button>
       <p id="extend-note" class="muted small"></p>
       <button id="btn-newsession" class="btn primary big" hidden>Start a new session</button>
+      <button id="btn-stats" class="link-btn">Your stats</button>
       <button id="btn-settings2" class="link-btn">Settings</button>
     </div>
   </section>
@@ -148,6 +149,46 @@
     </div>
   </section>
 
+  <!-- Your stats -->
+  <section id="stats" class="screen scroll" hidden>
+    <div class="wrap">
+      <div class="row-between">
+        <h1>Your stats</h1>
+        <button id="stats-close" class="btn ghost small">Done</button>
+      </div>
+
+      <div class="tiles">
+        <div class="tile"><div class="tile-num" id="st-today"></div><div class="tile-label">min watched today</div></div>
+        <div class="tile"><div class="tile-num" id="st-week"></div><div class="tile-label">min in the last 7 days</div></div>
+        <div class="tile"><div class="tile-num" id="st-finish"></div><div class="tile-label">finished instead of skipped (7 days)</div></div>
+        <div class="tile"><div class="tile-num" id="st-likes"></div><div class="tile-label">👍 / 👎 in the last 7 days</div></div>
+      </div>
+
+      <h2>Minutes watched per day</h2>
+      <p id="st-caption" class="muted small chart-caption"></p>
+      <div id="st-chart" class="chart" role="img"></div>
+      <details class="help">
+        <summary>Show as a table</summary>
+        <table id="st-table" class="data-table"></table>
+      </details>
+
+      <h2>Your top channels</h2>
+      <ul id="st-channels" class="list"></ul>
+
+      <h2>Recently watched</h2>
+      <ul id="st-recent" class="list"></ul>
+
+      <h2>Back up your data</h2>
+      <p class="muted small">Saves your setup, rules, and history to a file on this device. Use it to restore after a reset
+        or to move Slowfeed to another device. The file includes your API key, so don't share it.</p>
+      <div class="btn-col">
+        <button id="st-export" class="btn ghost">Download backup</button>
+        <button id="st-import" class="btn ghost">Restore from a backup</button>
+      </div>
+      <input id="st-import-file" type="file" accept=".json,application/json" hidden>
+    </div>
+  </section>
+
   <!-- Settings -->
   <section id="settings" class="screen scroll" hidden>
     <div class="wrap">
@@ -155,6 +196,7 @@
         <h1>Settings</h1>
         <button id="set-close" class="btn ghost small">Done</button>
       </div>
+      <button id="set-stats" class="btn ghost stats-link">📊 Your stats and backup</button>
 
       <h2>Channels</h2>
       <ul id="set-channels" class="list"></ul>

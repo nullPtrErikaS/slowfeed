@@ -28,6 +28,10 @@ right away, and when your time is up it stops.
   free). Dragging to the end, or jumping through most of a video, counts as a skip.
 - **Ads.** The bottom-right corner is left open so you can always tap YouTube's own "Skip Ad" button. If an ad covers more,
   press and hold anywhere on the video to unlock YouTube's buttons for 8 seconds.
+- **Your stats.** Settings → 📊 Your stats (or the link on the end screen): minutes per day for the last two
+  weeks, how often you finished instead of skipped, 👍/👎 counts, top channels, and recently watched. Stored on
+  your device for about 6 months. **Download backup** saves everything to a file; **Restore from a backup** loads it
+  on another device or after a reset. The file includes your API key, so keep it private.
 - **Leaving doesn't reset anything.** If you close the app mid-video, it picks up where you left off with the
   same skip count.
 

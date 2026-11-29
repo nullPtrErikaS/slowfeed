@@ -44,7 +44,32 @@ function freshState() {
     seen: {},       // videoId -> time watched/skipped (never shown again)
     session: null, cooldownUntil: 0, extensionDay: '',
     lastRefresh: 0, quota: { day: '', used: 0 }, searchCursor: 0, lastChannelId: '',
+    history: {},      // 'YYYY-MM-DD' -> { watchSec, videos, skips, sessions, up, down }
+    log: [],          // recently watched, newest first
+    channelWatch: {}, // channelId -> { title, sec }
   };
+}
+
+/* ---------------- Your stats ---------------- */
+
+function dayStat(key = dayKey()) {
+  return (S.history[key] ||= { watchSec: 0, videos: 0, skips: 0, sessions: 0, up: 0, down: 0 });
+}
+
+// kind: finished | skipped | left. rating: up | down | null
+function logVideo(v, kind, secs, rating) {
+  if (kind === 'finished') dayStat().videos++;
+  if (kind === 'skipped') dayStat().skips++;
+  S.log.unshift({ id: v.id, title: v.title || '', channel: v.channelTitle || '', kind, rating: rating || null, secs: Math.round(secs || 0), t: Date.now() });
+  if (S.log.length > 300) S.log.length = 300;
+}
+
+function addWatchSecond(v) {
+  dayStat().watchSec++;
+  if (!v.channelId) return;
+  const c = (S.channelWatch[v.channelId] ||= { title: v.channelTitle || '', sec: 0 });
+  c.sec++;
+  if (!c.title && v.channelTitle) c.title = v.channelTitle;
 }
 
 function load() {
@@ -329,6 +354,8 @@ function prune(hard = false) {
     seen.sort((a, b) => a[1] - b[1]);
     for (const [id] of seen.slice(0, seen.length - (hard ? 1500 : 5000))) delete S.seen[id];
   }
+  const days = Object.keys(S.history).sort();
+  for (const d of days.slice(0, Math.max(0, days.length - 180))) delete S.history[d]; // keep ~6 months
   const words = Object.entries(S.words);
   if (words.length > 3000) {
     words.sort((a, b) => Math.abs(a[1]) - Math.abs(b[1]));

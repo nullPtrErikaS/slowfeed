@@ -3,7 +3,7 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const VIEWS = ['loading', 'onboard', 'feed', 'end', 'shared', 'settings'];
+const VIEWS = ['loading', 'onboard', 'feed', 'end', 'shared', 'settings', 'stats'];
 const GRACE_MAX_SEC = 15 * 60;        // when time's up, the current video may run this much longer
 const IDLE_RESET_MS = 60 * 60 * 1000; // away this long mid-session = next open starts a fresh session
 const RATE_PROMPT_MIN_SEC = 3 * 60;   // ask "worth it?" after longer videos (it disappears on its own)
@@ -211,6 +211,7 @@ function startOrResume() {
   const sess = S.session;
   if (!sess || sess.phase === 'done' || now - sess.lastActive > IDLE_RESET_MS) {
     S.session = newSession();
+    dayStat().sessions++;
     cur = null;
   }
   save();
@@ -472,11 +473,13 @@ function onEnded() {
       S.session.skipsUsed++;
       toast('You jumped through most of it, so it counted as a skip', 2200);
     }
+    logVideo(v, 'skipped', curWatched, curRated);
     recordOutcome(v, 'partial');
     next();
     return;
   }
   const rated = curRated;
+  logVideo(v, 'finished', curWatched, rated);
   recordOutcome(v, rated ? 'partial' : 'yes'); // a button press already said how you felt
   S.session.watched++;
   next();
@@ -506,6 +509,7 @@ function trySkip() {
   if (sess.phase === 'grace') { // time's already up: stopping early is always allowed
     const v = cur;
     cur = null;
+    logVideo(v, 'left', curWatched, curRated);
     recordOutcome(v, 'partial');
     return startDessertOrEnd();
   }
@@ -516,6 +520,7 @@ function trySkip() {
   if (!free) sess.skipsUsed++;
   const v = cur;
   cur = null;
+  logVideo(v, 'skipped', curWatched, curRated);
   recordOutcome(v, curRated || (v.dur && curWatched >= v.dur * 0.5) ? 'partial' : 'skip');
   if (sess.phase !== 'dessert') {
     const left = S.rules.skips - sess.skipsUsed;
@@ -555,6 +560,7 @@ $('feedback').addEventListener('click', (e) => {
   if (!f || !cur || curRated) return;
   curRated = f;
   applySignal(cur, f);
+  dayStat()[f]++;
   save();
   document.querySelectorAll('#feedback button').forEach((b) => { b.disabled = true; b.classList.toggle('on', b.dataset.f === f); });
   toast(f === 'up' ? 'Got it: more like this' : 'Got it: less like this', 1500);
@@ -693,6 +699,7 @@ setInterval(() => {
       curShort = sess.phase === 'dessert' || cur.dur <= SHORT_MAX_SEC;
     }
     curWatched += delta;
+    addWatchSecond(cur);
     sess.watchedSec++;
     sess.currentPos = pos;
     stallSec = 0;
@@ -710,6 +717,7 @@ setInterval(() => {
   } else if (sess.phase === 'grace' && sess.activeSec - sess.graceStart >= GRACE_MAX_SEC) {
     const v = cur;
     cur = null;
+    logVideo(v, 'left', curWatched, curRated);
     recordOutcome(v, 'partial');
     startDessertOrEnd();
     return;
@@ -950,6 +958,154 @@ $('set-refresh').onclick = async () => {
     toast(n ? `Found ${n} new video${n === 1 ? '' : 's'}.` : 'Nothing new right now.');
   } catch (e) { toast(isKeyError(e) ? 'Your API key isn’t working.' : e.message); }
   renderSettings();
+};
+
+/* ---------------- Your stats ---------------- */
+
+let statsReturn = 'settings';
+function openStats() {
+  statsReturn = view === 'end' ? 'end' : 'settings';
+  renderStats();
+  show('stats');
+  $('stats').scrollTop = 0;
+}
+$('set-stats').onclick = openStats;
+$('btn-stats').onclick = openStats;
+$('stats-close').onclick = () => (statsReturn === 'end' ? showEnd() : (renderSettings(), show('settings')));
+
+const mins = (sec) => Math.round((sec || 0) / 60);
+function fmtDur(sec) {
+  const m = mins(sec);
+  if (!m && sec > 0) return '<1 min';
+  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
+}
+function lastDays(n) {
+  const out = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const key = dayKey(d.getTime());
+    out.push({ key, date: d, s: S.history[key] || {} });
+  }
+  return out;
+}
+function ago(t) {
+  const m = Math.round((Date.now() - t) / 60000);
+  if (m < 60) return `${Math.max(1, m)} min ago`;
+  if (m < 24 * 60) return `${Math.round(m / 60)} h ago`;
+  return new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function renderStats() {
+  const days = lastDays(14), week = days.slice(-7);
+  const sum = (arr, f) => arr.reduce((a, d) => a + (d.s[f] || 0), 0);
+  $('st-today').textContent = mins(days[13].s.watchSec);
+  $('st-week').textContent = mins(sum(week, 'watchSec'));
+  const fin = sum(week, 'videos'), sk = sum(week, 'skips');
+  $('st-finish').textContent = fin + sk ? `${Math.round((fin / (fin + sk)) * 100)}%` : '–';
+  $('st-likes').textContent = `${sum(week, 'up')} / ${sum(week, 'down')}`;
+
+  // Bar chart: minutes per day, last 14 days. Tap or hover a bar for that day's numbers.
+  const chart = $('st-chart');
+  chart.innerHTML = '';
+  chart.setAttribute('aria-label', 'Bar chart of minutes watched per day for the last 14 days. A table version is below.');
+  const values = days.map((d) => mins(d.s.watchSec));
+  const top = Math.max(10, Math.ceil(Math.max(...values) / 10) * 10);
+  const grid = el('div', 'grid');
+  grid.appendChild(el('span', '', `${top} min`));
+  chart.appendChild(grid);
+  const fmtDay = (d) => d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  const select = (i) => {
+    chart.querySelectorAll('.col').forEach((c, j) => c.classList.toggle('sel', j === i));
+    const s = days[i].s;
+    $('st-caption').textContent = `${i === 13 ? 'Today' : fmtDay(days[i].date)}: ${values[i]} min · ` +
+      `${s.videos || 0} finished · ${s.skips || 0} skipped · ${s.sessions || 0} session${s.sessions === 1 ? '' : 's'}`;
+  };
+  days.forEach((d, i) => {
+    const col = el('div', 'col');
+    if (i === 13 && values[i] > 0) col.appendChild(el('div', 'val', values[i])); // label only today's bar
+    const bar = el('div', 'bar');
+    bar.style.height = `${(values[i] / top) * 100}%`;
+    col.appendChild(bar);
+    col.addEventListener('pointerenter', () => select(i));
+    col.addEventListener('click', () => select(i));
+    chart.appendChild(col);
+  });
+  const xs = $('st-chart').nextElementSibling?.classList.contains('chart-x') ? $('st-chart').nextElementSibling : null;
+  const xAxis = xs || el('div', 'chart-x');
+  xAxis.innerHTML = '';
+  days.forEach((d) => xAxis.appendChild(el('span', '', d.date.getDate())));
+  if (!xs) chart.after(xAxis);
+  select(13);
+
+  const table = $('st-table');
+  table.innerHTML = '';
+  const head = el('tr');
+  head.append(el('th', '', 'Day'), el('th', '', 'Finished'), el('th', '', 'Skipped'), el('th', '', 'Minutes'));
+  table.appendChild(head);
+  [...days].reverse().forEach((d, j) => {
+    const tr = el('tr');
+    tr.append(el('td', '', j === 0 ? 'Today' : fmtDay(d.date)), el('td', '', d.s.videos || 0), el('td', '', d.s.skips || 0), el('td', '', mins(d.s.watchSec)));
+    table.appendChild(tr);
+  });
+
+  const chans = $('st-channels');
+  chans.innerHTML = '';
+  const topChans = Object.values(S.channelWatch).sort((a, b) => b.sec - a.sec).slice(0, 6);
+  if (!topChans.length) chans.appendChild(el('li', 'muted', 'Nothing yet.'));
+  for (const c of topChans) {
+    const li = el('li');
+    li.append(el('span', 'grow clip', c.title || 'Unknown channel'), el('span', 'right', fmtDur(c.sec)));
+    chans.appendChild(li);
+  }
+
+  const recent = $('st-recent');
+  recent.innerHTML = '';
+  if (!S.log.length) recent.appendChild(el('li', 'muted', 'Nothing yet. Videos you watch will show up here.'));
+  const label = { finished: '✓ Finished', skipped: '↷ Skipped', left: '■ Stopped' };
+  for (const item of S.log.slice(0, 25)) {
+    const li = el('li');
+    const main = el('div', 'grow');
+    main.append(el('div', 'clip', item.title || 'Untitled video'), el('div', 'sub clip', `${item.channel || ''}${item.channel ? ' · ' : ''}${ago(item.t)}`));
+    const right = `${label[item.kind] || ''}${item.rating === 'up' ? ' · 👍' : item.rating === 'down' ? ' · 👎' : ''}`;
+    li.append(main, el('span', 'right', right));
+    recent.appendChild(li);
+  }
+}
+
+// Backup: everything Slowfeed knows, as a file you keep.
+$('st-export').onclick = () => {
+  save();
+  const url = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: 'application/json' }));
+  const a = el('a');
+  a.href = url;
+  a.download = `slowfeed-backup-${dayKey()}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  toast('Backup downloaded');
+};
+$('st-import').onclick = () => $('st-import-file').click();
+$('st-import-file').onchange = async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  let data = null;
+  try { data = JSON.parse(await file.text()); } catch { /* handled below */ }
+  if (!data || typeof data !== 'object' || !data.rules || !data.channels) return toast('That file isn’t a Slowfeed backup.');
+  if (!confirm('Replace everything on this device with this backup?')) return;
+  const rules = {};
+  for (const k of Object.keys(RULE_META)) rules[k] = cleanRule(k, data.rules[k]) ?? DEFAULT_RULES[k];
+  S = Object.assign(freshState(), data, { rules, pendingRules: null });
+  save();
+  location.reload();
 };
 
 $('set-reset').onclick = () => {
