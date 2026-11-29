@@ -16,6 +16,9 @@ right away, and when your time is up it stops.
 - **Each channel's best first.** The app looks at a channel's last 50 uploads and favors the ones that got far
   more views than that channel usually gets. A label on each video says why it was picked ("One of their best",
   "New upload", "New for you").
+- **Video length builds up slowly.** By default the feed starts with videos 4 to 15 minutes long, and the longest
+  allowed grows 5 minutes each week, up to 60. Change it in Settings → Video length. Videos you share in play at
+  any length.
 - **Steer it.** Tap the video to see **👍 More like this / 👎 Less like this**. In Settings, tap a channel's label
   to set it to ★ More or Less, and choose how much new stuff you want (less / normal / more).
 - **It learns without asking much.** Watching to the end counts as "worth it" and skipping counts as "not for me."

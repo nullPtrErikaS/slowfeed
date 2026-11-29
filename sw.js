@@ -1,7 +1,7 @@
 // Slowfeed © 2026 nullPtrErikaS. All rights reserved. See LICENSE.
 // Keeps the app shell cached so the app opens instantly, even on a slow connection.
 // Serves the cached copy right away and refreshes it in the background.
-const CACHE = 'slowfeed-v10';
+const CACHE = 'slowfeed-v11';
 const SHELL = ['./', 'index.html', 'style.css', 'data.js', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png'];
 

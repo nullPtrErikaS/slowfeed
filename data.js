@@ -35,6 +35,7 @@ const STORE_KEY = 'slowfeed.v1';
 function freshState() {
   return {
     apiKey: '', demo: false, setupDone: false, speed: 1, discoShare: 0.3,
+    lengthMode: 'ramp', rampStart: 0, lastRefreshTry: 0,
     rules: { ...DEFAULT_RULES }, pendingRules: null,
     channels: {},   // id -> { id, title, source: followed|discovered|seen, yes, no, skips, lastFetched, featuredChecked }
     topics: [],
@@ -278,6 +279,9 @@ async function doRefresh(force) {
   const stale = now - S.lastRefresh > 4 * HOUR_MS;
   const needShorts = S.rules.shortsCount > 0 && counts.shorts < S.rules.shortsCount * 2;
   if (!force && !stale && counts.main >= 15 && !needShorts) return 0;
+  // Don't re-search on every video when the pool runs low (searches are expensive); at most every 30 min.
+  if (!force && !stale && counts.main > 0 && now - (S.lastRefreshTry || 0) < 30 * 60000) return 0;
+  S.lastRefreshTry = now;
 
   const found = new Map(); // videoId -> source
   const want = (id) => id && !S.pool[id] && !S.seen[id] && !found.has(id);
@@ -314,7 +318,8 @@ async function doRefresh(force) {
     const searches = qs.length ? (counts.disco < 25 || force ? Math.min(3, qs.length) : stale ? 1 : 0) : 0;
     for (let i = 0; i < searches && quotaLeft() > QUOTA_RESERVE; i++) {
       const q = qs[S.searchCursor++ % qs.length];
-      const r = await yt('search', { part: 'id', type: 'video', q, maxResults: 25, videoEmbeddable: 'true' }, 100);
+      const lengthFilter = maxLenMin() <= 20 ? { videoDuration: 'medium' } : {}; // YouTube's "medium" = 4-20 min
+      const r = await yt('search', { part: 'id', type: 'video', q, maxResults: 25, videoEmbeddable: 'true', ...lengthFilter }, 100);
       for (const it of r.items || []) if (want(it.id?.videoId)) found.set(it.id.videoId, 'search');
     }
     if (needShorts && qs.length && quotaLeft() > QUOTA_RESERVE) {
@@ -433,9 +438,22 @@ function score(v) {
   return s + Math.random() * 0.5;                                  // a little variety
 }
 
-function candidates(kind) {
+/* Video length. "ramp" starts at 4-15 min and the longest allowed grows 5 min a week, up to 60 min,
+   so longer videos stop feeling like a chore. Videos you share into the app play at any length. */
+const MAIN_MIN_SEC = 4 * 60;
+const RAMP_START_MIN = 15, RAMP_STEP_MIN = 5, RAMP_MAX_MIN = 60;
+function maxLenMin() {
+  if (S.lengthMode === 'any') return Infinity;
+  if (S.lengthMode !== 'ramp') return Number(S.lengthMode) || RAMP_START_MIN;
+  if (!S.rampStart) S.rampStart = Date.now();
+  const weeks = Math.floor((Date.now() - S.rampStart) / (7 * DAY_MS));
+  return Math.min(RAMP_MAX_MIN, RAMP_START_MIN + RAMP_STEP_MIN * weeks);
+}
+
+function candidates(kind, ignoreLength = false) {
+  const maxSec = ignoreLength ? Infinity : maxLenMin() * 60;
   return Object.values(S.pool).filter((v) => !S.seen[v.id] && !isBlocked(S.channels[v.channelId]) &&
-    (kind === 'short' ? v.dur <= SHORT_MAX_SEC : v.dur > SHORT_MAX_SEC));
+    (kind === 'short' ? v.dur <= SHORT_MAX_SEC : v.dur >= MAIN_MIN_SEC && v.dur <= maxSec));
 }
 
 function poolCounts() {
@@ -453,6 +471,9 @@ function pickNext(kind, sess) {
     }
   }
   const all = candidates(kind);
+  if (!all.length && kind === 'main') { // nothing short enough left: play the shortest of the rest
+    return candidates('main', true).sort((a, b) => a.dur - b.dur)[0] || null;
+  }
   if (!all.length) return null;
   let list = all;
   if (kind === 'main') {

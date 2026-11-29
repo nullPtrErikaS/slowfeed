@@ -853,6 +853,8 @@ function renderSettings() {
     list.appendChild(li);
   }
   $('set-mix').value = String(S.discoShare ?? 0.3);
+  $('set-length').value = S.lengthMode || 'ramp';
+  renderLengthNote();
 
   const chips = $('set-topics');
   chips.innerHTML = '';
@@ -941,6 +943,27 @@ $('set-mix').addEventListener('change', () => {
   if (S.discoShare > 0.3) S.lastRefresh = 0; // go find more new stuff on the next refresh
   save();
   toast('Mix updated');
+});
+
+function renderLengthNote() {
+  const max = maxLenMin();
+  const note = $('set-length-note');
+  if (S.lengthMode === 'ramp') {
+    note.textContent = max >= RAMP_MAX_MIN
+      ? `Right now: 4 to ${max} min. You've reached the top of the ramp.`
+      : `Right now: 4 to ${max} min. Goes up ${RAMP_STEP_MIN} min each week, up to ${RAMP_MAX_MIN}.`;
+  } else {
+    note.textContent = max === Infinity ? 'Any video 4 min or longer.' : `Videos from 4 to ${max} min.`;
+  }
+  note.textContent += ' Videos you share in play at any length.';
+}
+$('set-length').addEventListener('change', () => {
+  S.lengthMode = $('set-length').value;
+  if (S.lengthMode === 'ramp') S.rampStart = Date.now(); // choosing the ramp (again) starts it from 15 min
+  S.lastRefresh = 0; // look for videos that fit
+  save();
+  renderLengthNote();
+  toast('Video length updated');
 });
 
 $('set-key').addEventListener('change', () => {
