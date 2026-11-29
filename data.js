@@ -143,7 +143,8 @@ function isKeyError(e) {
 // Plain-language help for a rejected key. Returns null if the error isn't about the key.
 function keyHelp(e) {
   if (!e || !(isKeyError(e) || e.status === 400 || e.status === 403) || e.reason === 'quotaExceeded') return null;
-  return `Google rejected your API key ("${e.message}"). If you just created or changed the key, wait 5 minutes ` +
+  return `Google rejected your API key ("${e.message}" · code ${e.status || '?'} ${e.reason || ''}). ` +
+    'If you just created or changed the key, wait 5 minutes ' +
     'and try again. If it still fails, check in Google Cloud that "YouTube Data API v3" is enabled, and that the ' +
     `key's website restriction is exactly ${location.origin}/*`;
 }
