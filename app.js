@@ -13,7 +13,18 @@ const HOLD_MS = 4000;
 let view = 'loading';
 let returnTo = 'feed';
 
-function show(name) { for (const v of VIEWS) $(v).hidden = v !== name; view = name; }
+function show(name) {
+  // Only the video can be fullscreen; leaving it (settings, end screen, loading) exits fullscreen first.
+  if (name !== 'feed' && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  for (const v of VIEWS) $(v).hidden = v !== name;
+  view = name;
+}
+
+// In fullscreen only the video area is drawn, so messages move inside it while it's fullscreen.
+document.addEventListener('fullscreenchange', () => {
+  const target = document.fullscreenElement || document.body;
+  if ($('toast').parentElement !== target) target.appendChild($('toast'));
+});
 function fmt(sec) {
   sec = Math.max(0, Math.ceil(sec));
   const m = Math.floor(sec / 60), s = sec % 60;
@@ -713,7 +724,9 @@ setInterval(() => {
     sess.watchedSec++;
     sess.currentPos = pos;
     stallSec = 0;
-  } else if (curState !== 2 && curState !== 0 && Date.now() > seekGraceUntil) {
+  } else if (curState === 2) {
+    stallSec = 0; // paused by you, not an ad
+  } else if (curState !== 0 && Date.now() > seekGraceUntil) {
     stallSec++;
   }
   setPassthrough(foreign || stallSec >= 2 || Date.now() < unlockUntil);
