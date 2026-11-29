@@ -34,7 +34,7 @@ const STORE_KEY = 'slowfeed.v1';
 
 function freshState() {
   return {
-    apiKey: '', demo: false, setupDone: false, speed: 1,
+    apiKey: '', demo: false, setupDone: false, speed: 1, discoShare: 0.3,
     rules: { ...DEFAULT_RULES }, pendingRules: null,
     channels: {},   // id -> { id, title, source: followed|discovered|seen, yes, no, skips, lastFetched, featuredChecked }
     topics: [],
@@ -204,8 +204,15 @@ function isoDuration(s) {
 // Looks up length, views, likes, etc. 1 quota unit per 50 videos.
 async function fetchDetails(ids, srcFor) {
   const out = [];
-  for (let i = 0; i < ids.length; i += 50) {
-    const r = await yt('videos', { part: 'snippet,contentDetails,statistics,status', id: ids.slice(i, i + 50).join(',') }, 1);
+  const batches = [];
+  for (let i = 0; i < ids.length; i += 50) batches.push(ids.slice(i, i + 50));
+  const results = [];
+  for (let i = 0; i < batches.length; i += 5) { // a few at a time so big refreshes stay quick
+    results.push(...await Promise.all(batches.slice(i, i + 5).map((b) =>
+      yt('videos', { part: 'snippet,contentDetails,statistics,status', id: b.join(',') }, 1)
+        .catch((e) => { if (ids.length <= 50) throw e; return {}; }))));
+  }
+  for (const r of results) {
     for (const v of r.items || []) {
       if (!v.status?.embeddable || v.snippet?.liveBroadcastContent !== 'none') continue;
       const dur = isoDuration(v.contentDetails?.duration);
@@ -261,18 +268,21 @@ async function doRefresh(force) {
       for (const id of ids.slice(0, 3)) if (!S.channels[id]) addChannel(id, '', 'discovered');
     }
 
-    // New uploads from followed + discovered channels (1 unit each).
+    // Uploads from followed + discovered channels (1 unit each). The first time, look at a channel's last 50
+    // uploads so the ranking can find its standout videos; after that, just check for new ones.
     const chans = Object.values(S.channels)
-      .filter((c) => c.source !== 'seen' && !isBlocked(c) && (force || now - c.lastFetched > 6 * HOUR_MS))
+      .filter((c) => c.source !== 'seen' && !isBlocked(c) && (force || !c.deepFetched || now - c.lastFetched > 6 * HOUR_MS))
       .sort((a, b) => (b.source === 'followed') - (a.source === 'followed') || channelScore(b) - channelScore(a))
       .slice(0, 40);
-    for (const c of chans) {
+    const fetchUploads = async (c) => {
       try {
-        const r = await yt('playlistItems', { part: 'contentDetails', playlistId: 'UU' + c.id.slice(2), maxResults: 12 }, 1);
+        const r = await yt('playlistItems', { part: 'contentDetails', playlistId: 'UU' + c.id.slice(2), maxResults: c.deepFetched ? 12 : 50 }, 1);
         for (const it of r.items || []) if (want(it.contentDetails?.videoId)) found.set(it.contentDetails.videoId, 'channel');
+        c.deepFetched = true;
       } catch (e) { if (stop(e)) throw e; }
       c.lastFetched = now;
-    }
+    };
+    for (let i = 0; i < chans.length; i += 6) await Promise.all(chans.slice(i, i + 6).map(fetchUploads));
 
     // Topic searches for discovery (100 units each, so used sparingly).
     const qs = searchQueries();
@@ -301,13 +311,14 @@ async function doRefresh(force) {
   }
   S.lastRefresh = now;
   prune();
+  updateChannelMedians();
   save();
   return added;
 }
 
 function prune(hard = false) {
   for (const id of Object.keys(S.pool)) if (S.seen[id]) delete S.pool[id];
-  const cap = hard ? 250 : 600;
+  const cap = hard ? 800 : 2500;
   const vids = Object.values(S.pool);
   if (vids.length > cap) {
     vids.sort((a, b) => a.added - b.added);
@@ -331,7 +342,38 @@ function channelScore(c) {
   if (!c) return 0;
   const base = c.source === 'followed' ? 1 : c.source === 'discovered' ? 0.3 : 0;
   const n = c.yes + c.no + c.skips;
-  return base + (2 * (c.yes - c.no - 0.5 * c.skips)) / (2 + n);
+  return base + (c.boost || 0) + (2 * (c.yes - c.no - 0.5 * c.skips)) / (2 + n); // boost: ★ More = +1, Less = -1
+}
+
+// Typical (median) views for each channel, so a video can be compared with that channel's usual.
+function updateChannelMedians() {
+  const byChannel = {};
+  for (const v of Object.values(S.pool)) {
+    if (v.views > 0 && v.dur > SHORT_MAX_SEC) (byChannel[v.channelId] ||= []).push(v.views);
+  }
+  for (const [id, views] of Object.entries(byChannel)) {
+    const c = S.channels[id];
+    if (!c || views.length < 5) continue;
+    views.sort((a, b) => a - b);
+    c.med = views[Math.floor(views.length / 2)];
+  }
+}
+
+// How much better this video did than the channel usually does (log scale: 1 = 10x the usual views).
+function standout(v) {
+  const c = S.channels[v.channelId];
+  if (!c?.med || !v.views) return 0;
+  const perf = Math.log10((v.views + 100) / (c.med + 100));
+  return Date.now() - v.published < 7 * DAY_MS ? Math.max(perf, 0) : perf; // new videos haven't had time yet
+}
+
+// Short label shown on the video: why it was picked.
+function videoReason(v, known) {
+  if (v.src === 'shared') return 'You saved this';
+  if (!known) return 'New for you';
+  if (standout(v) > 0.45 && v.views > 10000) return 'One of their best';
+  if (Date.now() - v.published < 3 * DAY_MS) return 'New upload';
+  return '';
 }
 
 function isBlocked(c) { return !!c && c.yes + c.no + c.skips >= 3 && channelScore(c) < -0.4; }
@@ -358,7 +400,8 @@ function score(v) {
   if (S.topics.some((tp) => title.includes(tp.toLowerCase()))) s += 0.4;
   if (v.views > 500 && v.likes > 0) s += Math.max(-0.5, Math.min(0.5, (v.likes / v.views - 0.025) * 15)); // like ratio
   s += Math.min(0.3, Math.log10(v.views + 10) / 25);
-  s += 0.5 * Math.exp(-(Date.now() - v.published) / DAY_MS / 21); // newer uploads get a bump
+  s += Math.max(-0.6, Math.min(1.2, standout(v))) * 0.9;           // the channel's standout videos rise to the top
+  s += 0.4 * Math.exp(-(Date.now() - v.published) / DAY_MS / 21); // newer uploads get a bump
   if (v.channelId && v.channelId === S.lastChannelId) s -= 1;      // avoid the same channel twice in a row
   return s + Math.random() * 0.5;                                  // a little variety
 }
@@ -388,7 +431,7 @@ function pickNext(kind, sess) {
   if (kind === 'main') {
     const known = all.filter(isKnown), disco = all.filter((v) => !isKnown(v));
     const total = sess.knownCount + sess.discoCount;
-    const wantDisco = disco.length && (!known.length || sess.discoCount < 0.3 * total);
+    const wantDisco = disco.length && (!known.length || sess.discoCount < (S.discoShare ?? 0.3) * total);
     list = wantDisco ? disco : known.length ? known : disco;
   }
   let best = null, bestScore = -Infinity;
@@ -398,16 +441,19 @@ function pickNext(kind, sess) {
 
 /* ---------------- Learning from what you do ---------------- */
 
-const SIGNAL = { yes: 1, no: -0.6, skip: -0.25 };
+// up/down = the "More like this" / "Less like this" buttons, which count more than watching or skipping.
+const SIGNAL = { up: 1.6, yes: 1, skip: -0.25, no: -0.6, down: -1.2 };
 
 function applySignal(v, outcome, sign = 1) {
   if (!SIGNAL[outcome]) return;
   let c = S.channels[v.channelId];
   if (!c && v.channelId) c = addChannel(v.channelId, v.channelTitle, 'seen');
   if (c) {
-    const field = outcome === 'yes' ? 'yes' : outcome === 'no' ? 'no' : 'skips';
-    c[field] = Math.max(0, c[field] + sign);
-    if (outcome === 'yes' && sign > 0 && c.source === 'seen') c.source = 'discovered'; // trail: follow it a little
+    const positive = outcome === 'yes' || outcome === 'up';
+    const field = positive ? 'yes' : outcome === 'skip' ? 'skips' : 'no';
+    const amount = outcome === 'up' || outcome === 'down' ? 2 : 1;
+    c[field] = Math.max(0, c[field] + sign * amount);
+    if (positive && sign > 0 && c.source === 'seen') c.source = 'discovered'; // trail: follow it a little
     if (!c.title && v.channelTitle) c.title = v.channelTitle;
   }
   for (const w of videoWords(v)) S.words[w] = Math.max(-3, Math.min(20, (S.words[w] || 0) + sign * SIGNAL[outcome]));

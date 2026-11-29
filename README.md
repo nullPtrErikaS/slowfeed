@@ -13,6 +13,11 @@ right away, and when your time is up it stops.
 - **Sessions end.** Default is 45 minutes. When time's up, the current video finishes (up to 15 more minutes),
   then a few shorts play, then the feed closes for a 2-hour cooldown. Once a day you can hold a button for
   10 more minutes.
+- **Each channel's best first.** The app looks at a channel's last 50 uploads and favors the ones that got far
+  more views than that channel usually gets. A label on each video says why it was picked ("One of their best",
+  "New upload", "New for you").
+- **Steer it.** Tap the video to see **👍 More like this / 👎 Less like this**. In Settings, tap a channel's label
+  to set it to ★ More or Less, and choose how much new stuff you want (less / normal / more).
 - **It learns without asking much.** Watching to the end counts as "worth it" and skipping counts as "not for me."
   After long videos it asks once, quietly. Ignoring the question counts as a yes.
 - **Your rules are locked.** Stricter changes apply right away. Looser ones start the next day.

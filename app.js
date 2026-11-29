@@ -6,7 +6,7 @@ const $ = (id) => document.getElementById(id);
 const VIEWS = ['loading', 'onboard', 'feed', 'end', 'shared', 'settings'];
 const GRACE_MAX_SEC = 15 * 60;        // when time's up, the current video may run this much longer
 const IDLE_RESET_MS = 60 * 60 * 1000; // away this long mid-session = next open starts a fresh session
-const RATE_PROMPT_MIN_SEC = 8 * 60;   // only ask "worth it?" after longer videos
+const RATE_PROMPT_MIN_SEC = 3 * 60;   // ask "worth it?" after longer videos (it disappears on its own)
 const EXTEND_SEC = 10 * 60;
 const HOLD_MS = 4000;
 
@@ -92,6 +92,11 @@ function boot() {
   }
   if (!S.setupDone) return showOnboard();
   startOrResume();
+  // Channels set up before the smarter ranking only have their newest uploads: fetch their last 50 once, in the background.
+  if (!S.demo && Object.values(S.channels).some((c) => c.source !== 'seen' && !c.deepFetched)) {
+    S.lastRefresh = 0;
+    setTimeout(() => refreshPool().catch(() => {}), 4000);
+  }
 }
 
 /* ---------------- First-time setup ---------------- */
@@ -399,6 +404,8 @@ function startVideo(v, startAt, watched, isNew) {
   curWatched = watched;
   curState = -1;
   curDurGuessed = !v.dur;
+  curRated = null;
+  document.querySelectorAll('#feedback button').forEach((b) => { b.disabled = false; b.classList.remove('on'); });
   lastPos = null;
   stallSec = 0;
   unlockUntil = 0;
@@ -425,6 +432,7 @@ function startVideo(v, startAt, watched, isNew) {
 
 function onPlayerState(e) {
   curState = e.data;
+  $('touch').classList.toggle('closed', e.data === 2);
   if (e.data === YT.PlayerState.PLAYING) {
     $('paused').hidden = true;
     applySpeed();
@@ -468,10 +476,11 @@ function onEnded() {
     next();
     return;
   }
-  recordOutcome(v, 'yes');
+  const rated = curRated;
+  recordOutcome(v, rated ? 'partial' : 'yes'); // a button press already said how you felt
   S.session.watched++;
   next();
-  if (view === 'feed' && !wasShort && phase !== 'dessert' && (v.dur || 0) >= RATE_PROMPT_MIN_SEC) askRating(v);
+  if (!rated && view === 'feed' && !wasShort && phase !== 'dessert' && (v.dur || 0) >= RATE_PROMPT_MIN_SEC) askRating(v);
 }
 
 function next(countDessert = true) {
@@ -507,7 +516,7 @@ function trySkip() {
   if (!free) sess.skipsUsed++;
   const v = cur;
   cur = null;
-  recordOutcome(v, v.dur && curWatched >= v.dur * 0.5 ? 'partial' : 'skip');
+  recordOutcome(v, curRated || (v.dur && curWatched >= v.dur * 0.5) ? 'partial' : 'skip');
   if (sess.phase !== 'dessert') {
     const left = S.rules.skips - sess.skipsUsed;
     toast(free ? 'Free skip' : `${left} skip${left === 1 ? '' : 's'} left`, 1200);
@@ -534,8 +543,23 @@ let infoTimer;
 function renderInfo() {
   $('info-title').textContent = cur?.title || '';
   $('info-channel').textContent = cur?.channelTitle || '';
-  $('info-badge').hidden = !curDisco;
+  const reason = cur && S.session?.phase !== 'dessert' ? videoReason(cur, !curDisco) : '';
+  $('info-badge').textContent = reason;
+  $('info-badge').hidden = !reason;
 }
+
+// "More like this" / "Less like this": a stronger signal than watching or skipping. One per video.
+let curRated = null;
+$('feedback').addEventListener('click', (e) => {
+  const f = e.target.closest('button')?.dataset.f;
+  if (!f || !cur || curRated) return;
+  curRated = f;
+  applySignal(cur, f);
+  save();
+  document.querySelectorAll('#feedback button').forEach((b) => { b.disabled = true; b.classList.toggle('on', b.dataset.f === f); });
+  toast(f === 'up' ? 'Got it: more like this' : 'Got it: less like this', 1500);
+  showInfo();
+});
 
 function showInfo(sticky = false) {
   $('info').classList.remove('faded');
@@ -811,9 +835,16 @@ function renderSettings() {
       save();
       renderSettings();
     };
-    li.append(name, x);
+    // Tap to cycle Normal → ★ More → Less.
+    const boost = document.createElement('button');
+    const b = c.boost || 0;
+    boost.className = `boost${b > 0 ? ' up' : b < 0 ? ' down' : ''}`;
+    boost.textContent = b > 0 ? '★ More' : b < 0 ? 'Less' : 'Normal';
+    boost.onclick = () => { c.boost = b === 0 ? 1 : b > 0 ? -1 : 0; save(); renderSettings(); };
+    li.append(name, boost, x);
     list.appendChild(li);
   }
+  $('set-mix').value = String(S.discoShare ?? 0.3);
 
   const chips = $('set-topics');
   chips.innerHTML = '';
@@ -896,6 +927,13 @@ $('set-rules-save').onclick = () => {
   toast(parts.join(' ') || 'No changes.', 2500);
   renderSettings();
 };
+
+$('set-mix').addEventListener('change', () => {
+  S.discoShare = Number($('set-mix').value) || 0.3;
+  if (S.discoShare > 0.3) S.lastRefresh = 0; // go find more new stuff on the next refresh
+  save();
+  toast('Mix updated');
+});
 
 $('set-key').addEventListener('change', () => {
   const k = $('set-key').value.trim();

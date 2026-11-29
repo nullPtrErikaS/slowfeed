@@ -93,6 +93,10 @@
         <div id="info-badge" class="badge" hidden>New for you</div>
         <div id="info-title"></div>
         <div id="info-channel" class="muted"></div>
+        <div id="feedback">
+          <button data-f="up">👍 More like this</button>
+          <button data-f="down">👎 Less like this</button>
+        </div>
         <button id="btn-settings" class="link-btn" hidden>Settings</button>
       </div>
 
@@ -165,6 +169,17 @@
         <input id="set-topic-add" type="text" placeholder="Add a topic">
         <button id="set-topic-btn" class="btn small">Add</button>
       </div>
+
+      <h2>Your mix</h2>
+      <label class="field">
+        <span>How much new stuff</span>
+        <select id="set-mix">
+          <option value="0.15">Less: mostly channels I follow</option>
+          <option value="0.3">Normal</option>
+          <option value="0.5">More: show me new things</option>
+        </select>
+      </label>
+      <small class="muted">Tap a channel's label above to set it to ★ More, Normal, or Less.</small>
 
       <h2>Add a video</h2>
       <div class="add-row">
